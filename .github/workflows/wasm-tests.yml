@@ -77,4 +77,4 @@ jobs:
           set -euo pipefail
           GOOS=js GOARCH=wasm go vet ./ui ./html ./html/shorthand ./css ./css/u ./state ./router ./fetch
           GOOS=js GOARCH=wasm go vet ./flags ./i18n ./interop ./internal/... ./devtools ./telemetry
-          GOOS=js GOARCH=wasm go vet ./logging ./sanitize ./head ./pwa ./anim ./hotreload ./localfirst
+          GOOS=js GOARCH=wasm go vet ./logging ./sanitize ./head ./pwa ./anim ./hotreload ./exp/localfirst

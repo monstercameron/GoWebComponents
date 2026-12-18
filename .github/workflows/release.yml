@@ -120,7 +120,7 @@ jobs:
       - name: Vulnerability Scan (govulncheck)
         # Surfaces known vulnerabilities in the root module's call graph.
         # This gate is blocking. Any accepted exception must be documented in
-        # security/govulncheck-suppressions.md and should have a tracked expiry.
+        # docs/security/govulncheck-suppressions.md and should have a tracked expiry.
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           & "$(go env GOPATH)\bin\govulncheck.exe" ./...

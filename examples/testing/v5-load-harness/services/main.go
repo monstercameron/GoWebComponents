@@ -26,8 +26,8 @@ import (
 	"syscall/js"
 	"time"
 
-	"github.com/monstercameron/GoWebComponents/v8/db/sqlite"
-	"github.com/monstercameron/GoWebComponents/v8/gcpacing"
+	"github.com/monstercameron/GoWebComponents/v8/exp/db/sqlite"
+	"github.com/monstercameron/GoWebComponents/v8/exp/gcpacing"
 )
 
 // workload tracks one background job's progress.

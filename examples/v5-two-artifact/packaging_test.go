@@ -174,7 +174,7 @@ func TestAppArtifactDoesNotLinkTheEngine(parseT *testing.T) {
 			"github.com/tetratelabs/wazero",
 			"github.com/ncruces/go-sqlite3",
 			"modernc.org/sqlite",
-			"github.com/monstercameron/GoWebComponents/v8/db/sqlite",
+			"github.com/monstercameron/GoWebComponents/v8/exp/db/sqlite",
 		} {
 			if parseDep == parseEngine || strings.HasPrefix(parseDep, parseEngine+"/") {
 				parseT.Errorf("app.wasm links %q — the two-artifact split is not holding", parseDep)

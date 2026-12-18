@@ -85,7 +85,7 @@ func shouldSkipLintHookRuleBenchmarkPath(parseRootPath string, parsePath string)
 	for _, parsePrefix := range []string{
 		"test/benchmark/",
 		"examples/testing/render-benchmark/",
-		"research/framework-bench/",
+		"docs/research/framework-bench/",
 	} {
 		if strings.HasPrefix(parseRel, parsePrefix) {
 			return true

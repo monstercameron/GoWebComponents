@@ -3,6 +3,51 @@
 This docs-site page mirrors the first section returned by
 `tools/changelogcheck.LatestEntry(CHANGELOG.md)`.
 
+## v8.1.0 — repo consolidation (`exp/`), Go 1.23–1.27 adoption, crash/observability hardening, and Chromium DOM speedup
+
+Version 8.1.0 is a minor release on the `v8` module path that consolidates all
+21 experimental packages under `exp/` (plus `research/`, `agents/`, and
+`security/` under `docs/`) so the module root stays focused on the stable core
+and supported companions, adopts Go 1.23–1.27 standard library and generic-method
+ergonomics, overhauls the browser rendering microarchitecture and JS/Wasm bridge,
+hardens crash containment and observability, and fixes `sql.Rows.Err()` handling
+across example database loops. All stable core and supported companion APIs
+remain 100% backwards-compatible (`tools/api_compat_guard` passes for both native
+and `js/wasm`). The toolchain pin advances to `go1.27.5` (`go 1.27.0` language
+floor).
+
+### Experimental Package Relocation (`exp/`)
+
+Per the documented `Experimental` stability policy in
+[docs/REFERENCE_MANUAL/15-design-notes-and-boundaries.md](docs/REFERENCE_MANUAL/15-design-notes-and-boundaries.md),
+the following 21 experimental packages moved from the module root into `exp/`:
+
+- `agentbridge`, `agentui`, `compute`, `db` (`sqlite`, `offthread`, `durability`),
+  `delta`, `deprecation`, `domain`, `escalate`, `gcpacing`, `kvstate`,
+  `localfirst`, `projection`, `query` (`devtools`), `scheduler`,
+  `servercomponents`, `serverfn`, `textutil`, `timetravel` (`devpanel`), `trace`,
+  `wholestack`, `workbench` (`fixtures`, `gallery`) → `github.com/monstercameron/GoWebComponents/v8/exp/<pkg>`
+- Non-code root directories `research/`, `agents/`, and `security/` moved under
+  `docs/research/`, `docs/agents/`, and `docs/security/`.
+
+### Highlights
+
+- **Rendering microarchitecture & JS/Wasm bridge (`__gwcBatchV2`):**
+  - Replaced `WeakRef` + `FinalizationRegistry` node bookkeeping with direct `refs[]` indexing, lazy `ensureValue()`, O(1) `batchID` equality, unified ASCII varint mutation opcodes (`a`/`c`/`r`/`t`/`x`/`f`), O(N) `firstChild`/`nextSibling` child binding (`__gwcBindChildrenByID`), single-call `__gwcAppendHTMLByID`, and `__gwcRemoveTailByID`.
+  - Replaced eager render-time DOM binding with lazy commit-time `bindNeededSerializedChildren` (0 bridge calls on refreshes and trailing appends), added `[256]uint8` HTML-escape lookup tables and pooled mount buffers, unwrapped single-child pass-through component wrappers for `AppendHTMLFragment`, and skipped clean subtrees/childless leaves in `workLoop` and `commitWorkFiber`.
+  - Added a zero-map two-pointer in-order subsequence keyed reconciler for list filtering, recycled `childrenSlab`/`hooksSlab` pools, positional compact host-attribute diffing, compiled zero-reflection struct equality plans in `ui.Typed`, pointer-based `tagPtr` HTML constructors, and bitwise-OR prop/event scans.
+  - Fixed 0-dependency `GoUseMemo`/`GoUseMemoFor`/`GoUseCallback` recomputation via `initialized bool` (0 extra bytes) and consolidated per-effect `defer recover()` into a single `defer` per fiber. `unsafe.Sizeof(Fiber{})` stays bounded at `<= 264` bytes.
+- **Measured Chromium performance (Example 201 vs production React 19.2.4, `go1.27.5`, 7 iterations / 2 warmups / seed 20101 on `windows/arm64`):**
+  - Worker-Relevant DOM Score improved from **18 → 24** (+33%), Full-Surface from **20 → 24** (+20%), with `Primitive Render` at **3.87 ms vs 6.29 ms** (**1.62× faster than React 19.2.4**), `Core Render` down 45% (**6.61 → 3.64 ms**), `Content Render` down 40% (**16.23 → 9.76 ms**), `Primitive Append` down 40% (**10.80 → 6.46 ms**), and `Core Append` down 38% (**22.69 → 14.10 ms**).
+- **Go 1.23–1.27 API & ergonomic upgrades:**
+  - **Generic methods (Go 1.27):** `exp/query.Cache` (`Fetch[T]`, `SWR[T]`, `Mutate[T]`, `MutateAsync[T]`, `Snapshot[T]`, `PeekAs[T]`, `SetTyped[T]`), `exp/query.Result[T].Map[U]`, `state.Snapshot` (`GetAs[T]`, `GetKey[T]`, `SetKey[T]`), `Signal[T].Derive[U]` / `ComputedSignal[T].Derive[U]`, `router.Query.As[V]` / `SearchParams.As[V]` / `SearchParams.Decode[T]` / `Location.ParamAs[V]` / `Location.DecodeQuery[T]` / `Attrs.As[T]`, `fetch.Result.JSON[T]` / `Query[T].Select[U]`, and `ui.State[T].Select[U]`.
+  - **Typed UI & iterator helpers (`iter`):** `ui.CreateElementTyped[P]`, `ui.Context[T].Provide`, `html.MapSeq` / `MapKeyedSeq` / `FlatMapSeq` / `FilterMapSeq`, `router` `Params.All()` / `Query.All()` / `SearchParams.All()`, and `exp/trace.Recorder.All()` (0 allocs).
+  - **Stdlib UUIDv7 (`uuid`), `os.OpenRoot`, & `http.CrossOriginProtection`:** UUIDv7 IDs in `exp/trace.NewCorrelationID`, `fetch` mutation IDs, and `exp/localfirst.NewClientID` / `NewAutoReplica` / `NewAutoText`; `http.CrossOriginProtection`, strict streaming JSON decoding (`RejectUnknownMembers`, with optional `encoding/json/v2` under `GOEXPERIMENT=jsonv2`), `Handler[Req, Resp]` + `WithMiddleware`/`WithTimeout`/`Client`/`CallWith` in `exp/serverfn`; `os.OpenRoot` confinement in `prerender` and `tools/gwc`; optional `gwc_no_raw_html` build-tag lockdown and CBOR SSR bootstrap support.
+- **Crash protection, logging, observability & deterministic testing:**
+  - Hardened runtime render-phase convergence recovery, added `ErrorBoundary` consecutive-recovery circuit breaker (max 10 before escalating), cancelled unmounted `AsyncBoundary` watcher goroutines, preserved commit/effect/cleanup panic fiber context, scrubbed secrets in panic reports, and isolated streaming SSR boundary fallbacks.
+  - Added `logging.NewSlogHandler`, `logging.SetSinks` (`slog.MultiHandler`), and `logging.EnableInlineSecretRedaction`; added `diagnostics.FlightRecorder`, `InspectGoroutineLeaks`, `InspectProcessMemory`, and `exp/gcpacing.PauseBudgetGuard`.
+  - Added `testkit/async` (`testing/synctest` `Bubble` + `goroutineleak` assertions), migrated flaky sleep-based concurrency tests across `exp/projection`, `exp/agentbridge`, `exp/kvstate`, `interop`, and `plugin`, and added missing `sql.Rows.Err()` checks across `examples/server/atlas-commerce-os/server/db` and `examples/testing/v5-load-harness`.
+
 ## v8.0.0 — dependency slimming, core rendering overhaul, and toolchain cleanup
 
 Version 8 moves the module path from `github.com/monstercameron/GoWebComponents/v7`

@@ -3,7 +3,7 @@ package main
 import (
 	"encoding/json"
 
-	"github.com/monstercameron/GoWebComponents/v8/agentui"
+	"github.com/monstercameron/GoWebComponents/v8/exp/agentui"
 )
 
 // agentUICatalogToolName is the MCP tool that exposes the agentui component allow-list, so an

@@ -14,7 +14,7 @@ import (
 
 	"github.com/monstercameron/GoWebComponents/v8/internal/telemetryredaction"
 	"github.com/monstercameron/GoWebComponents/v8/telemetry"
-	gwctrace "github.com/monstercameron/GoWebComponents/v8/trace"
+	gwctrace "github.com/monstercameron/GoWebComponents/v8/exp/trace"
 )
 
 // getStubAttrs flattens a recorded span's attributes to strings.

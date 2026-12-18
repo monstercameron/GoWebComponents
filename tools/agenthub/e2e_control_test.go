@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/gorilla/websocket"
-	"github.com/monstercameron/GoWebComponents/v8/agentbridge"
+	"github.com/monstercameron/GoWebComponents/v8/exp/agentbridge"
 	"github.com/monstercameron/GoWebComponents/v8/events"
 	"github.com/monstercameron/GoWebComponents/v8/state"
 )

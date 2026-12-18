@@ -2,7 +2,7 @@
 
 package hotreload
 
-import "github.com/monstercameron/GoWebComponents/v8/deprecation"
+import "github.com/monstercameron/GoWebComponents/v8/exp/deprecation"
 
 // Configure is disabled in production builds.
 func Configure(parseConfig Config) {

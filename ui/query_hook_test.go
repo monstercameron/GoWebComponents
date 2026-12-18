@@ -10,7 +10,7 @@ import (
 
 	"github.com/monstercameron/GoWebComponents/v8/internal/platform/mockdom"
 	"github.com/monstercameron/GoWebComponents/v8/internal/runtime"
-	"github.com/monstercameron/GoWebComponents/v8/query"
+	"github.com/monstercameron/GoWebComponents/v8/exp/query"
 )
 
 // TestUseQueryRendersCachedDataToDOMNatively proves UseQuery's snapshot path renders cached

@@ -16,7 +16,7 @@ import (
 	"github.com/monstercameron/GoWebComponents/v8/internal/gwcattrs"
 	"github.com/monstercameron/GoWebComponents/v8/interop"
 	"github.com/monstercameron/GoWebComponents/v8/telemetry"
-	gwctrace "github.com/monstercameron/GoWebComponents/v8/trace"
+	gwctrace "github.com/monstercameron/GoWebComponents/v8/exp/trace"
 )
 
 // ResolveTraceID keeps a valid W3C trace id and otherwise derives a deterministic

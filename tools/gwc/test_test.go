@@ -804,7 +804,7 @@ func TestRunI18nCompletenessTestLaneSuccessAndSkipPaths(parseT *testing.T) {
 func TestRunAgentBridgeTestLaneRunsRootAndSubmoduleSuites(parseT *testing.T) {
 	parseRoot := parseT.TempDir()
 	for _, parseDir := range []string{
-		filepath.Join(parseRoot, "agentbridge"),
+		filepath.Join(parseRoot, "exp", "agentbridge"),
 		filepath.Join(parseRoot, "internal", "runtime"),
 		filepath.Join(parseRoot, "tools", "agenthub"),
 		filepath.Join(parseRoot, "tools", "livereload"),

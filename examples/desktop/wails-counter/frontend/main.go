@@ -11,7 +11,7 @@ import (
 	"github.com/monstercameron/GoWebComponents/v8/desktop"
 	"github.com/monstercameron/GoWebComponents/v8/events"
 	. "github.com/monstercameron/GoWebComponents/v8/html/shorthand"
-	"github.com/monstercameron/GoWebComponents/v8/kvstate"
+	"github.com/monstercameron/GoWebComponents/v8/exp/kvstate"
 	"github.com/monstercameron/GoWebComponents/v8/router"
 	"github.com/monstercameron/GoWebComponents/v8/state"
 	"github.com/monstercameron/GoWebComponents/v8/ui"

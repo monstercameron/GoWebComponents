@@ -211,7 +211,7 @@ func Component() {
 	parseBenchmarkPaths := []string{
 		filepath.Join(parseRoot, "test", "benchmark", "component.go"),
 		filepath.Join(parseRoot, "examples", "testing", "render-benchmark", "component.go"),
-		filepath.Join(parseRoot, "research", "framework-bench", "apps", "component.go"),
+		filepath.Join(parseRoot, "docs", "research", "framework-bench", "apps", "component.go"),
 	}
 	for _, parsePath := range append([]string{parseProductionPath}, parseBenchmarkPaths...) {
 		if parseErr := os.MkdirAll(filepath.Dir(parsePath), 0755); parseErr != nil {

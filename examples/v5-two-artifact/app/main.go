@@ -25,7 +25,7 @@ import (
 	"syscall/js"
 
 	"github.com/monstercameron/GoWebComponents/v8/html"
-	"github.com/monstercameron/GoWebComponents/v8/projection"
+	"github.com/monstercameron/GoWebComponents/v8/exp/projection"
 	"github.com/monstercameron/GoWebComponents/v8/state"
 	"github.com/monstercameron/GoWebComponents/v8/ui"
 )

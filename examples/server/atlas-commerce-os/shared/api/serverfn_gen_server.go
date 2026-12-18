@@ -7,7 +7,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/monstercameron/GoWebComponents/v8/serverfn"
+	"github.com/monstercameron/GoWebComponents/v8/exp/serverfn"
 )
 
 // RegisterServerFunctions wires every //gwc:server function in this package onto mux.

@@ -9,7 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/monstercameron/GoWebComponents/v8/query"
+	"github.com/monstercameron/GoWebComponents/v8/exp/query"
 )
 
 // TestUseSuspenseQueryReturnsCachedValueWithoutSuspending proves the resolved path: a fresh cached

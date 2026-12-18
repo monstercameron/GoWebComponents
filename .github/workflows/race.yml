@@ -57,6 +57,6 @@ jobs:
         # a runtime race. Still a hard failure — this is a gate, not a report.
         run: |
           go test -race -count=1 \
-            ./ui/... ./html/... ./router/... ./state/... ./query/... \
-            ./fetch/... ./domain/... ./delta/... ./escalate/... \
-            ./internal/services/... ./compute/... ./kvstate/...
+            ./ui/... ./html/... ./router/... ./state/... ./exp/query/... \
+            ./fetch/... ./exp/domain/... ./exp/delta/... ./exp/escalate/... \
+            ./internal/services/... ./exp/compute/... ./exp/kvstate/...

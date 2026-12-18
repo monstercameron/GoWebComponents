@@ -56,8 +56,8 @@ jobs:
             --report bench-base-loop-normalization.json \
             | tee bench-base-loop-normalization.txt
           packages=(
-            ./internal/runtime ./ui ./html ./css ./router ./delta
-            ./projection ./virtualization
+            ./internal/runtime ./ui ./html ./css ./router ./exp/delta
+            ./exp/projection ./virtualization
           )
           for package in "${packages[@]}"; do
             (cd bench-base && go test -tags production -run '^$' "$package")
@@ -71,7 +71,7 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          packages='./internal/runtime,./ui,./html,./css,./router,./delta,./projection,./virtualization'
+          packages='./internal/runtime,./ui,./html,./css,./router,./exp/delta,./exp/projection,./virtualization'
           common=(-lane native -count 2 -warmup 1 -shuffle -seed 6001 \
             -packages "$packages" -skip '^BenchmarkHydrateMediumTreeFirstUpdate$' -tags production)
           set +e
@@ -131,7 +131,7 @@ jobs:
           entries = report["data"]["deltas"]
           packages = (
               "./internal/runtime", "./ui", "./html", "./css",
-              "./router", "./delta", "./projection", "./virtualization",
+              "./router", "./exp/delta", "./exp/projection", "./virtualization",
           )
           missing = [package for package in packages if not any(
               entry["id"].startswith(f"native/{package}/") for entry in entries

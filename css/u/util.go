@@ -14,7 +14,7 @@ import (
 	"strings"
 
 	"github.com/monstercameron/GoWebComponents/v8/css"
-	"github.com/monstercameron/GoWebComponents/v8/deprecation"
+	"github.com/monstercameron/GoWebComponents/v8/exp/deprecation"
 )
 
 // --- display & layout (static utilities) --------------------------------------

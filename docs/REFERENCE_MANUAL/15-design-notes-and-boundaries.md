@@ -54,21 +54,24 @@ Current practical reading:
 
 ### Complete Top-Level Package Inventory
 
-For semver compatibility, all 48 public top-level packages remain at the module root in v8. Exported compatibility is mechanically guarded in CI by `tools/api_compat_guard` (`.github/workflows/api-baseline.yml`).
+In v8.1, experimental packages moved cleanly into the `exp/` namespace so the
+module root stays focused on the stable core and supported companions. Exported
+compatibility is mechanically guarded in CI by `tools/api_compat_guard`
+(`.github/workflows/api-baseline.yml`).
 
-| Tier | Packages | Notes / Future Plan |
+| Tier | Packages | Notes |
 | --- | --- | --- |
-| `Stable` (core) | `ui`, `html` (incl. `html/shorthand`), `css` (incl. `css/u`), `state`, `fetch`, `flags`, `router` | Core stable surface. |
-| `Supported companion` | `devtools`, `head`, `plugin`, `i18n`, `interop`, `pwa`, `virtualization`, `hotreload` | Production-safe companions. |
-| `Companion / utility` | `a11y`, `anim`, `desktop`, `diagnostics`, `events`, `logging`, `prerender`, `sanitize`, `telemetry`, `testkit`, `textutil`, `utils`, `validate` | Focused helpers and adapters (`desktop/wails` and `telemetry/otel` already live in nested Go modules). |
-| `Experimental` (root, future consolidation candidates) | `agentbridge`, `agentui`, `compute`, `db` (`sqlite`, `offthread`, `durability`), `delta`, `deprecation`, `domain`, `escalate`, `gcpacing`, `kvstate`, `localfirst`, `projection`, `query`, `scheduler`, `servercomponents`, `serverfn`, `timetravel`, `trace`, `wholestack`, `workbench` | Usable behind app-owned wrappers. Candidate for `exp/` namespace or nested sub-modules in a future major release. |
+| `Stable` (core) | `ui`, `html` (incl. `html/shorthand`), `css` (incl. `css/u`), `state`, `fetch`, `flags`, `router` | Core stable surface at module root. |
+| `Supported companion` | `devtools`, `head`, `plugin`, `i18n`, `interop`, `pwa`, `virtualization`, `hotreload` | Production-safe companions at module root. |
+| `Companion / utility` | `a11y`, `anim`, `desktop`, `diagnostics`, `events`, `logging`, `prerender`, `sanitize`, `telemetry`, `testkit`, `utils`, `validate` | Focused helpers and adapters (`desktop/wails` and `telemetry/otel` live in nested Go modules). |
+| `Experimental` (`exp/`) | `exp/agentbridge`, `exp/agentui`, `exp/compute`, `exp/db` (`sqlite`, `offthread`, `durability`), `exp/delta`, `exp/deprecation`, `exp/domain`, `exp/escalate`, `exp/gcpacing`, `exp/kvstate`, `exp/localfirst`, `exp/projection`, `exp/query`, `exp/scheduler`, `exp/servercomponents`, `exp/serverfn`, `exp/textutil`, `exp/timetravel`, `exp/trace`, `exp/wholestack`, `exp/workbench` | Usable behind app-owned wrappers; quarantined under `exp/` so experimental ideas do not clutter the module root. |
 
 ### Module & Dependency Slimming
 
 To keep upgrades predictable while reducing root `go.mod` weight:
 
-- **Namespace experimental packages:** evaluate moving `Experimental` packages (`gcpacing`, `escalate`, `delta`, `projection`, `compute`, `domain`, `wholestack`, `servercomponents`, etc.) under an `exp/` prefix or dedicated companion modules in a future major release.
-- **Isolate optional heavy engines:** `v8` consolidated SQLite onto a single pure-Go driver (`ncruces/go-sqlite3`, dropping `modernc.org/sqlite` and 8 transitive dependencies from root `go.mod`); splitting `db/sqlite` (and optional heavy codecs/parsers) into nested Go modules would let `ncruces/go-sqlite3` and `wazero` leave the root module graph entirely.
+- **Experimental namespace (`exp/`):** All 21 experimental packages live under `exp/` (see [exp/README.md](../../exp/README.md)), keeping the module root focused on stable core and supported companions.
+- **Isolate optional heavy engines:** `v8` consolidated SQLite onto a single pure-Go driver (`ncruces/go-sqlite3`, dropping `modernc.org/sqlite` and 8 transitive dependencies from root `go.mod`); splitting `exp/db/sqlite` into a nested Go module remains a future option to let `ncruces/go-sqlite3` and `wazero` leave the root module graph entirely.
 
 ## Public API Conventions
 

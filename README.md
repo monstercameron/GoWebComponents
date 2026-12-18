@@ -31,10 +31,19 @@ certified.
 See the [Windows API coverage matrix](docs/windows-api-coverage.md) for exact
 operations, capability gates, native-host-only boundaries and verification scope.
 
-Version 8 is the current major line on the `/v8` module path (`v8.0.0`; see
-[CHANGELOG.md](CHANGELOG.md)). Upgrading from v6? Read the
-[v7 migration guide](docs/MIGRATION_V7.md) first; upgrading from v7 to v8 only
-requires updating `/v7` import paths to `/v8` and running `go mod tidy`.
+Version 8 is the current major line on the `/v8` module path (latest release:
+`v8.1.0`; see [CHANGELOG.md](CHANGELOG.md)). Version 8 consolidates SQLite onto
+`github.com/ncruces/go-sqlite3` (dropping `modernc.org/sqlite`), upgrades the
+Windows desktop adapter to Wails `v3.1.0`, compacts `Fiber` to `<= 264 B`,
+organizes all experimental packages under `exp/` so the module root stays
+focused on core and supported companions, adopts Go 1.23–1.27 standard library
+and generic-method ergonomics, hardens crash containment and observability
+(`slog.MultiHandler`, `FlightRecorder`, `goroutineleak`, `testkit/async`), and
+overhauls the browser rendering microarchitecture and `__gwcBatchV2` JS/Wasm
+bridge. Upgrading from v6? Read the [v7 migration guide](docs/MIGRATION_V7.md)
+first; upgrading from v7 to v8 requires updating `/v7` import paths to `/v8`
+(with experimental packages under `/v8/exp/...`), switching any direct `"sqlite"`
+driver name to `"sqlite3"`, and running `go mod tidy`.
 
 ## Why GoWebComponents
 
@@ -84,7 +93,7 @@ published template.
 
 ### Add to an existing module
 
-Install the stable v7 module:
+Install the stable v8 module:
 
 ```bash
 go get github.com/monstercameron/GoWebComponents/v8@latest
@@ -109,8 +118,9 @@ import (
 
 Requirements:
 
-- Go 1.27.5 or newer is recommended for current standard-library security fixes
-  (v7 development requires Go 1.27: the module's language-version floor is Go 1.27)
+- Go 1.27.5 or newer (the module's language-version floor is Go 1.27, enabling
+  generic methods, stdlib `uuid`, `http.CrossOriginProtection`, `os.OpenRoot`,
+  `slog.MultiHandler`, and `testing/synctest`)
 - A browser with WebAssembly support
 
 The repository root is the module boundary, not a directly importable package. Application code should import public subpackages such as `ui`, `html`, `html/shorthand`, `css`, `css/u`, `state`, `fetch`, `flags`, `router`, `devtools`, and `hotreload`.
@@ -147,16 +157,16 @@ Use these entry docs instead of wandering the tree blindly:
 
 If you are contributing to the repo rather than just consuming the module, use this map first:
 
-- `ui/`, `html/`, `html/shorthand/`, `css/`, `css/u/`, `state/`, `fetch/`, `flags/`, `router/`: primary public library packages
-- `devtools/`, `head/`, `hotreload/`, `i18n/`, `logging/`, `plugin/`, `prerender/`, `pwa/`, `virtualization/`: companion public packages
-- `desktop/`: portable desktop contracts; `desktop/wails/`: isolated native host adapter
-- `internal/platform/`, `internal/runtime/`: platform adapters and runtime internals
-- `testkit/`: reusable consumer-facing test helpers
+- `ui/`, `html/`, `html/shorthand/`, `css/`, `css/u/`, `state/`, `fetch/`, `flags/`, `router/`: core stable public library packages
+- `a11y/`, `anim/`, `desktop/`, `devtools/`, `diagnostics/`, `events/`, `head/`, `hotreload/`, `i18n/`, `interop/`, `logging/`, `plugin/`, `prerender/`, `pwa/`, `sanitize/`, `telemetry/`, `utils/`, `validate/`, `virtualization/`: supported companion packages (`desktop/wails/` and `telemetry/otel/` live in nested Go modules)
+- `exp/`: experimental packages (`exp/agentbridge`, `exp/agentui`, `exp/db`, `exp/delta`, `exp/domain`, `exp/gcpacing`, `exp/kvstate`, `exp/localfirst`, `exp/projection`, `exp/query`, `exp/serverfn`, `exp/timetravel`, `exp/trace`, `exp/wholestack`, `exp/workbench`, etc.; see [exp/README.md](exp/README.md))
+- `internal/platform/`, `internal/runtime/`: platform adapters (`__gwcBatchV2` JS/Wasm bridge) and runtime internals
+- `testkit/`: reusable consumer-facing test helpers (including `testkit/async` on `testing/synctest`)
 - `test/`: repo-owned validation suites, fixtures, and browser coverage
 - `tools/gwc/`, `tools/livereload/`, `tools/runnerconfig/`: developer tooling and repo automation
-- `docs/`: prose documentation and backlog tracking
+- `docs/`: reference manual, starters, migration guides, `docs/research/`, `docs/security/`, and `docs/agents/`
 - `examples/`: examples, showcase apps, and validation fixtures
-- `agents/`, `scripts/`: local agent instructions and repository helper scripts
+- `scripts/`: repository helper scripts
 - `third_party/`: pinned external dependencies and cached tool payloads used by this repo
 - `bin/`, `log/`: ignored local runtime outputs and local log sinks
 
@@ -336,37 +346,47 @@ The preferred public surface is:
 - `pwa`: service-worker registration, cache-storage plans, installability observation, and offline mutation replay
 - `virtualization`: windowed list rendering with viewport diagnostics and scroll restoration for long feeds
 - `devtools`: embeddable inspection, diagnostics, profiling hints, and snapshots
+- `diagnostics`, `logging`, `telemetry`: structured `slog` handler/multi-sink logging with inline secret redaction, `FlightRecorder`, `goroutineleak`/RSS inspection, and OpenTelemetry hooks (`telemetry/otel`)
+- `prerender`, `sanitize`, `validate`: `os.OpenRoot`-confined static prerendering, HTML/URL sanitization, and model/form validation
 - `head`: optional companion SSR head composition helpers for router metadata, social tags, robots tags, JSON-LD, alternate locale links, and resource hints
 - `plugin`: supported companion host for explicit plugin manifests, capability-checked registration, and subsystem hook contributions layered on public APIs
 - `hotreload`: state-preserving development reload bridge and snapshot helpers for standalone wasm apps
-
-Additional specialized and experimental packages live at the module root for v7 compatibility (for example `db`, `kvstate`, `localfirst`, `serverfn`, `query`, `agentbridge`, `agentui`, `timetravel`, `workbench`); see the [Complete Top-Level Package Inventory](docs/REFERENCE_MANUAL/15-design-notes-and-boundaries.md#complete-top-level-package-inventory) for every package's stability tier and planned v8 consolidation.
+- `exp/*`: experimental packages (`exp/serverfn`, `exp/query`, `exp/db` on `github.com/ncruces/go-sqlite3`, `exp/localfirst`, `exp/kvstate`, `exp/gcpacing`, `exp/trace`, `exp/projection`, `exp/timetravel`, `exp/agentbridge`, `exp/wholestack`, `exp/workbench`, etc.); see [exp/README.md](exp/README.md) and the [Complete Top-Level Package Inventory](docs/REFERENCE_MANUAL/15-design-notes-and-boundaries.md#complete-top-level-package-inventory) for stability tiers and boundary contracts.
 
 ## Feature Overview
 
 ### Rendering and Hooks
 
-- React-style function components with a fiber-based runtime and browser-side rendering through `syscall/js`
-- Hooks including `UseState`, `UseReducer`, `UseEffect`, `UseRef`, `UsePrevious`, `UseId`, `UseDeferredValue`, `UseTransition`, and context support
-- Event and async helpers including `UseEvent`, `UseChannel`, `UseTask`, `UseDebounced`, `UseThrottled`, `UseLazyNode`, `AsyncBoundary`, and `UseForm`
-- Crash containment by default: panics in render, events, effects, cleanup, and async work (`ui.SafeGo(...)`) are caught at every boundary and reported as structured, agent-readable console diagnostics instead of killing the page (see [docs/REFERENCE_MANUAL/12-devtools-testing-and-observability.md](docs/REFERENCE_MANUAL/12-devtools-testing-and-observability.md))
+- React-style function components with a compact fiber runtime (`unsafe.Sizeof(Fiber{}) <= 264 B`), lazy commit-time DOM binding, pooled HTML subtree mounting, zero-map keyed subsequence diffing, and the `__gwcBatchV2` direct-array JS/Wasm bridge
+- Zero-reflection typed component entrypoints (`ui.Typed`, `ui.CreateElementTyped[P]`, `ui.Context[T].Provide`), Go 1.27 generic selectors (`ui.State[T].Select[U]`), and Go 1.23 `iter.Seq` list helpers (`html.MapSeq`, `MapKeyedSeq`, `FlatMapSeq`, `FilterMapSeq`)
+- Hooks including `UseState`, `UseReducer`, `UseEffect`, `UseEffectOf`, `UseMemo`, `UseMemoOf`, `UseCallback`, `UseRef`, `UsePrevious`, `UseId`, `UseDeferredValue`, `UseTransition`, and context support
+- Event and async helpers including `UseEvent`, `UseChannel`, `UseTask`, `UseDebounced`, `UseThrottled`, `UseLazyNode`, `AsyncBoundary` (with unmount watcher cancellation), and `UseForm`
+- Crash containment by default: panics in render (including convergence passes), events, effects, cleanup, streaming SSR boundaries, and async work (`ui.SafeGo(...)`) are caught at every boundary with secret-scrubbed diagnostics and an `ErrorBoundary` consecutive-recovery circuit breaker instead of killing the page (see [docs/REFERENCE_MANUAL/12-devtools-testing-and-observability.md](docs/REFERENCE_MANUAL/12-devtools-testing-and-observability.md))
+- Optional `gwc_no_raw_html` build tag to disable raw HTML sinks at compile time
 
 ### Styling
 
-- Typed, compile-checked CSS in the `css` package: `css.New(...)` / `css.Class(...)` fold typed properties and values (`css.Display.Flex`, `css.Gap(css.Px(8))`, `css.Bg(css.Slate900)`) plus pseudo and at-rule variants (`css.Hover(...)`, `css.Media(css.MinW(768), ...)`) into a single hashed atomic class
+- Typed, compile-checked CSS in the `css` package: `css.New(...)` / `css.Class(...)` fold typed properties and values (`css.Display.Flex`, `css.Gap(css.Px(8))`, `css.Bg(css.Slate900)`) plus pseudo and at-rule variants (`css.Hover(...)`, `css.Media(css.MinW(768), ...)`) into a single hashed atomic class with precomputed declaration hashes and zero-alloc FNV-64a fingerprinting
 - Tailwind-shaped utility layer in `css/u`, resolved against the active `css.Theme`: `u.Flex`, `u.Gap(u.Spacing3)`, `u.Rounded(u.RadiusXl)`, responsive `u.Md(...)` / `u.Lg(...)`, and state `u.Hover(...)` / `u.Focus(...)` / `u.Dark(...)` — all typed symbols, so a typo is a compile error, not a silent no-op
 - `css.Class(...)` / `u.Class(...)` are `html.PropOption`s that drop into any `html` or `shorthand` tag with no edits to those packages; the wasm sink auto-injects a managed `<style>`, and `css.StyleBlock()` + `css.SeedFromDocument()` carry the same rules through SSR and hydration
 - Dynamic runtime values stay on a stable class via `css.Dynamic*` (a CSS custom property set inline), avoiding a new class per distinct value
 
-### State and Data
+### State, Data, and Server Functions
 
-- Shared atom-based state with subscriptions, derived atoms, computed values, snapshot export or import, and optional browser-storage restore flows
-- Fetch helpers including low-level `UseFetch`, typed `UseResource[T]`, realtime `UseWebSocket` / `UseEventSource`, and imperative `Fetch(...)`
+- Shared atom-based state with subscriptions, derived atoms, computed values (`Signal[T].Derive[U]`), typed snapshot accessors (`Snapshot.GetAs[T]`, `GetKey[T]`, `SetKey[T]`), and optional browser-storage restore flows
+- Fetch and query helpers including `UseFetch`, typed `UseResource[T]`, `fetch.Result.JSON[T]`, `Query[T].Select[U]`, `exp/query.Cache` generic methods (`Fetch[T]`, `SWR[T]`, `Mutate[T]`, `Snapshot[T]`), realtime `UseWebSocket` / `UseEventSource`, and UUIDv7 mutation/client IDs
+- Typed RPC server functions in `exp/serverfn` with `http.CrossOriginProtection`, strict streaming JSON decoding (`RejectUnknownMembers`, with optional `encoding/json/v2` under `GOEXPERIMENT=jsonv2`), `Handler[Req, Resp]`, `WithMiddleware` / `WithTimeout`, and `Client` / `CallWith`
 
 ### Routing
 
 - Hash router and browser/history router support
-- Params, query helpers, redirects, route metadata, guards, loaders, manual revalidation, nested layout routes, and `router.Outlet()`
+- Params, typed query decoders (`Query.As[V]`, `SearchParams.As[V]` / `Decode[T]`, `Location.ParamAs[V]` / `DecodeQuery[T]`, `Attrs.As[T]`), `iter.Seq2` `All()` iterators, redirects, route metadata, guards, loaders, manual revalidation, nested layout routes, and `router.Outlet()`
+
+### Logging, Observability, and Testing
+
+- `logging.NewSlogHandler`, `logging.SetSinks` (`slog.MultiHandler`), and `logging.EnableInlineSecretRedaction`
+- `diagnostics.FlightRecorder`, `InspectGoroutineLeaks` (`pprof.Lookup("goroutineleak")`), `InspectProcessMemory`, `exp/gcpacing.PauseBudgetGuard`, and `exp/trace.NewCorrelationID` (UUIDv7) + zero-alloc `Recorder.All()`
+- `testkit/async` deterministic concurrency helpers (`Bubble` on `testing/synctest` and `NoGoroutineLeaks`) alongside `testkit/render`, `testkit/hooks`, `testkit/router`, and `testkit/ssr`
 
 ### SSR and Hydration
 
@@ -484,15 +504,15 @@ A frank scorecard — the good and the bad — so you can decide with eyes open.
 
 **What it costs (be honest about these):**
 
-- **Not native speed, and not faster than React.** GoWebComponents renders in
-  WebAssembly through `syscall/js`, so it is not a native-JavaScript framework and
-  makes no "native" or "near-native" DOM-speed claim. In the local
-  render-benchmark, a native-JS React 19.2.4 baseline typically leads on raw
-  DOM-ready latency; GoWebComponents' runtime-1 path is competitive mainly at the
-  paint-proxy (one-frame) boundary. wasm DOM calls cross the `syscall/js` bridge,
-  which is inherently slower than JavaScript touching the DOM directly. The value
-  is writing the whole UI in Go, not out-rendering hand-tuned JavaScript. See
-  [Benchmarks](#benchmarks) to reproduce both sides.
+- **Wasm bridge overhead on fine-grained workloads.** GoWebComponents renders in
+  WebAssembly through `syscall/js`. In v8.1.0, the `__gwcBatchV2` direct-array
+  bridge, lazy commit-time DOM binding, pooled HTML subtree mounting, and
+  zero-map keyed subsequence diffing substantially reduced DOM-ready latency on
+  Go 1.27.5 (`Primitive Render` beats production React 19.2.4 at 1.62×, and
+  overall Worker-Relevant DOM Score improved +33% over v8.0.0), while native-JS
+  React 19.2.4 still leads aggregate DOM-ready time across hook-heavy and
+  fine-grained update scenarios. See [Benchmarks](#benchmarks) and
+  [CHANGELOG.md](CHANGELOG.md) to reproduce both sides.
 - **Bundle size is larger than JS, but compresses dramatically.** Standard
   Go→wasm binaries embed the Go runtime, so the raw artifact is big — a minimal
   `counter` app is ~6.3 MB raw. But wasm is highly compressible, and the raw size
@@ -500,9 +520,9 @@ A frank scorecard — the good and the bad — so you can decide with eyes open.
   brotli (5.1x — only ~20% of raw)**. GoWebComponents' `gwc release` tooling
   precompresses artifacts and serves `Content-Encoding: br`/`gzip` automatically,
   so users download the compressed payload, not the raw `.wasm`. Shrink further
-  with the guarded `tinygo` build profile (`gwc build -profile tinygo`,
-  `-target=wasm -opt=z`) for TinyGo-compatible leaf apps, and measure raw plus
-  compressed sizes for any package with
+  with the guarded, second-tier `tinygo` build profile (`gwc build -profile tinygo`,
+  `-target=wasm -opt=z`) for TinyGo-compatible leaf apps without restricting core
+  Go 1.27 APIs, and measure raw plus compressed sizes for any package with
   `go -C tools run ./gwc wasm measure -package .\path\to\app`. Even compressed, the
   first-load payload is still larger than a comparable native-JS bundle —
   GoWebComponents trades that for a single Go codebase and toolchain.
@@ -520,8 +540,8 @@ A frank scorecard — the good and the bad — so you can decide with eyes open.
 - You are a Go-centric team that wants to stop building and maintaining a parallel
   JavaScript frontend stack.
 - You are building internal tools, dashboards, admin panels, or line-of-business
-  apps where Go-end-to-end and type safety matter more than shaving the last
-  milliseconds of render latency.
+  apps where Go-end-to-end and type safety matter more than minimizing cold-start
+  bytes.
 - You already share substantial Go types and logic between server and client and
   want them to stay in sync by construction.
 - You want SSR-first delivery where wasm hydrates already-rendered HTML, so first
@@ -531,7 +551,6 @@ A frank scorecard — the good and the bad — so you can decide with eyes open.
 
 - The hard requirement is the smallest possible payload to anonymous, first-time,
   mobile visitors — a native-JS framework still ships smaller initial bundles.
-- You need to beat hand-tuned React/Svelte on raw client-side render latency.
 - You depend on the breadth of the npm/React ecosystem, its component libraries,
   or a large established hiring pool today.
 
@@ -572,28 +591,10 @@ go -C test/playwrightgo test -tags playwrightgo ./examples -run TestExample201Br
 That test measures per-scenario DOM-ready and paint-proxy latency and writes a
 full report to `bin/test-results/example-201-browser-benchmark/` (a local
 artifact); the checked-in scoring reference is
-`examples/testing/render-benchmark/score-reference.json`. In the latest local run
-(`2026-06-11`, chromium, React 19.2.4), and as expected for Go/wasm versus
-native-JS React, React leads on raw DOM-ready logic time while the runtime-1 path
-is frequently ahead at the paint-proxy (one-frame) boundary.
-
-Recent verified native-runtime improvements (same-machine before/after on
-`go1.26.3`, `windows/arm64`; see
-[docs/benchmarks/MICROBENCH_REPORT_arm64.md](docs/benchmarks/MICROBENCH_REPORT_arm64.md)
-for the full sweep of 500 benchmarks):
-
-- Inspector snapshot (`collectFlamegraphFrames`): `36,150 B/op` -> `5,348 B/op`
-  (-85%), `~6,900 ns/op` -> `~3,600 ns/op` (~1.9x faster)
-- Telemetry redaction array path (`redactValue`): `4,175 ns/op` -> `2,945 ns/op`
-  (-29%), `65` -> `48 allocs/op`
-- SSR attribute serialization (`writeSSRProps`): `-100 allocs/op` per 100-row
-  server render
-
-Earlier element-construction and subscription passes (historical, prior machine):
-
-- `DivWithComponents4`: `1654 ns/op` -> `736.9 ns/op`
-- `WithComponentsGeneric4`: `1820 ns/op` -> `829.0 ns/op`
-- `CleanupAtomSubscriptions8`: `4477 ns/op` -> `3629 ns/op`
+`examples/testing/render-benchmark/score-reference.json`. For current v8.0 and
+v8.1.0 measured Chromium and microbenchmark deltas on Go 1.27.5, see
+[CHANGELOG.md](CHANGELOG.md) and
+[docs/benchmarks/MICROBENCH_REPORT_arm64.md](docs/benchmarks/MICROBENCH_REPORT_arm64.md).
 
 ## Development Workflow
 
@@ -633,14 +634,17 @@ Current repo state as reflected in the codebase:
 
 ## Internal Architecture
 
-The implementation center of gravity is `internal/runtime/`:
+The implementation center of gravity is `internal/runtime/` and `internal/platform/jsdom/`:
 
-- `types.go`: core data structures
-- `reconciler.go`: render tree diffing and commit preparation
+- `types.go`: core data structures (`Fiber` compacted to `<= 264 B` with lazy `*fiberCold`)
+- `reconciler.go`, `reconciler_keyed.go`, `reconciler_elements.go`: render tree diffing, zero-map keyed subsequence reconciliation, and fiber/hook slab pools
+- `reconciler_commit.go`, `reconciler_commit_subtree.go`, `reconciler_commit_props.go`, `reconciler_commit_effects.go`: lazy commit-time DOM binding, pooled HTML subtree serialization, compact prop diffing, and effect/cleanup dispatch
 - `scheduler.go`: update scheduling and work-loop entrypoints
 - `hooks.go`: hook state, effect, memo, and ref behavior
+- `error_boundary.go`, `async_boundary.go`, `panic_report.go`: crash containment, circuit breaker, watcher cancellation, and redacted panic diagnostics
 - `state.go`: atom registry and subscriptions
 - `runtime.go`: runtime bootstrap and global runtime wiring
+- `internal/platform/jsdom/attr_batch.go` & `adapters.go`: `__gwcBatchV2` direct-array JS/Wasm bridge and varint mutation batching
 
 ## Documentation
 

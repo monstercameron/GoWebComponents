@@ -35,10 +35,10 @@ import (
 	"sync/atomic"
 	"syscall/js"
 
-	"github.com/monstercameron/GoWebComponents/v8/gcpacing"
+	"github.com/monstercameron/GoWebComponents/v8/exp/gcpacing"
 	h "github.com/monstercameron/GoWebComponents/v8/html/shorthand"
 	"github.com/monstercameron/GoWebComponents/v8/interop"
-	"github.com/monstercameron/GoWebComponents/v8/projection"
+	"github.com/monstercameron/GoWebComponents/v8/exp/projection"
 	"github.com/monstercameron/GoWebComponents/v8/ui"
 )
 

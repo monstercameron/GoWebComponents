@@ -11,7 +11,7 @@ import (
 
 	"github.com/monstercameron/GoWebComponents/v8/examples/shared"
 	"github.com/monstercameron/GoWebComponents/v8/html"
-	"github.com/monstercameron/GoWebComponents/v8/timetravel"
+	"github.com/monstercameron/GoWebComponents/v8/exp/timetravel"
 	"github.com/monstercameron/GoWebComponents/v8/ui"
 )
 

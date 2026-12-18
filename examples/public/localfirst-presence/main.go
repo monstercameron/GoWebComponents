@@ -11,8 +11,8 @@ import (
 
 	"github.com/monstercameron/GoWebComponents/v8/examples/shared"
 	"github.com/monstercameron/GoWebComponents/v8/html"
-	"github.com/monstercameron/GoWebComponents/v8/localfirst"
-	"github.com/monstercameron/GoWebComponents/v8/localfirst/facepile"
+	"github.com/monstercameron/GoWebComponents/v8/exp/localfirst"
+	"github.com/monstercameron/GoWebComponents/v8/exp/localfirst/facepile"
 	"github.com/monstercameron/GoWebComponents/v8/ui"
 )
 

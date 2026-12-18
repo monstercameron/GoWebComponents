@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/monstercameron/GoWebComponents/v8/interop"
-	"github.com/monstercameron/GoWebComponents/v8/kvstate"
+	"github.com/monstercameron/GoWebComponents/v8/exp/kvstate"
 )
 
 type storageTransport struct {

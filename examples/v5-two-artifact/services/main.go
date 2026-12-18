@@ -28,11 +28,11 @@ import (
 	"sync"
 	"syscall/js"
 
-	"github.com/monstercameron/GoWebComponents/v8/db/offthread"
-	"github.com/monstercameron/GoWebComponents/v8/db/offthread/server"
-	"github.com/monstercameron/GoWebComponents/v8/db/sqlite"
-	"github.com/monstercameron/GoWebComponents/v8/delta"
-	"github.com/monstercameron/GoWebComponents/v8/domain"
+	"github.com/monstercameron/GoWebComponents/v8/exp/db/offthread"
+	"github.com/monstercameron/GoWebComponents/v8/exp/db/offthread/server"
+	"github.com/monstercameron/GoWebComponents/v8/exp/db/sqlite"
+	"github.com/monstercameron/GoWebComponents/v8/exp/delta"
+	"github.com/monstercameron/GoWebComponents/v8/exp/domain"
 )
 
 // commandHandler runs one named command and returns its encoded result.

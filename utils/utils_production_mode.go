@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/monstercameron/GoWebComponents/v8/deprecation"
+	"github.com/monstercameron/GoWebComponents/v8/exp/deprecation"
 	"github.com/monstercameron/GoWebComponents/v8/hotreload"
 	"github.com/monstercameron/GoWebComponents/v8/interop"
 )

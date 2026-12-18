@@ -11,7 +11,7 @@ import (
 
 	"github.com/monstercameron/GoWebComponents/v8/internal/platform/mockdom"
 	"github.com/monstercameron/GoWebComponents/v8/internal/runtime"
-	"github.com/monstercameron/GoWebComponents/v8/query"
+	"github.com/monstercameron/GoWebComponents/v8/exp/query"
 )
 
 // collectMockNodeText concatenates the text content of a mock DOM subtree, so a test can

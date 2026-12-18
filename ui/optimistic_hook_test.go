@@ -7,7 +7,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/monstercameron/GoWebComponents/v8/query"
+	"github.com/monstercameron/GoWebComponents/v8/exp/query"
 )
 
 // TestUseOptimisticAppliesImmediately proves the optimistic setter writes the cache at once

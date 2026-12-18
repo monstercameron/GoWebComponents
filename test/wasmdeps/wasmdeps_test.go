@@ -72,7 +72,7 @@ func TestWasmCoreHasNoOpenTelemetry(parseT *testing.T) {
 // adapters belong in separate opt-in packages.
 func TestNativeCoreHasNoOpenTelemetry(parseT *testing.T) {
 	parseDeps := listDeps(parseT, "", "", []string{
-		"./ui", "./fetch", "./serverfn", "./logging", "./internal/runtime", "./telemetry",
+		"./ui", "./fetch", "./exp/serverfn", "./logging", "./internal/runtime", "./telemetry",
 	})
 	assertNoOTelDeps(parseT, parseDeps)
 }

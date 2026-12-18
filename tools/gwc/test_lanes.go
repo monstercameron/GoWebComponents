@@ -454,7 +454,7 @@ func (parseL launcher) runI18nCompletenessTestLane(parseRootPath string) (testLa
 
 func (parseL launcher) runAgentBridgeTestLane(parseRootPath string) (testLaneSummary, error) {
 	parseOutputs := []string{}
-	parseRootArgs := []string{"test", "./agentbridge", "./internal/runtime"}
+	parseRootArgs := []string{"test", "./exp/agentbridge", "./internal/runtime"}
 	parseRootOutput, parseRootErr := runLauncherGoCommand("go", parseRootArgs, parseRootPath, buildNativeGoEnv())
 	if parseRootOutput != "" {
 		parseOutputs = append(parseOutputs, parseRootOutput)
@@ -478,8 +478,8 @@ func (parseL launcher) runAgentBridgeTestLane(parseRootPath string) (testLaneSum
 	return testLaneSummary{
 		Name:           "agent",
 		OK:             true,
-		Command:        "go test ./agentbridge ./internal/runtime; (cd tools/agenthub && go test ./...); (cd tools/livereload && go test ./...)",
-		PackagePattern: "./agentbridge ./internal/runtime tools/agenthub/... tools/livereload/...",
+		Command:        "go test ./exp/agentbridge ./internal/runtime; (cd tools/agenthub && go test ./...); (cd tools/livereload && go test ./...)",
+		PackagePattern: "./exp/agentbridge ./internal/runtime tools/agenthub/... tools/livereload/...",
 		Workspace:      parseRootPath,
 		Output:         strings.Join(parseOutputs, "\n"),
 		Summary:        "Agent bridge, hub, and livereload integration tests passed.",

@@ -10,7 +10,7 @@ import (
 	"syscall/js"
 	"time"
 
-	"github.com/monstercameron/GoWebComponents/v8/agentbridge"
+	"github.com/monstercameron/GoWebComponents/v8/exp/agentbridge"
 )
 
 type parseDogfoodAgentSocket struct {

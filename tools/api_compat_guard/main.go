@@ -20,7 +20,7 @@ import (
 
 const (
 	defaultBaselinePath = "tools/api_compat_guard/api_compatibility_baseline.json"
-	defaultPackageList  = "fetch,flags,router,state,ui,projection,domain,delta,compute,trace,gcpacing,escalate,db/offthread,db/durability"
+	defaultPackageList  = "fetch,flags,router,state,ui,exp/projection,exp/domain,exp/delta,exp/compute,exp/trace,exp/gcpacing,exp/escalate,exp/db/offthread,exp/db/durability"
 	defaultTargetList   = "native,wasm"
 )
 

@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/monstercameron/GoWebComponents/v8/deprecation"
+	"github.com/monstercameron/GoWebComponents/v8/exp/deprecation"
 	runtimepkg "github.com/monstercameron/GoWebComponents/v8/internal/runtime"
 	"github.com/monstercameron/GoWebComponents/v8/interop"
 	"github.com/monstercameron/GoWebComponents/v8/state"

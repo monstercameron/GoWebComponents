@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/monstercameron/GoWebComponents/v8/deprecation"
+	"github.com/monstercameron/GoWebComponents/v8/exp/deprecation"
 )
 
 // Variants wrap inner rules in a selector and/or at-rule scope. They compose by

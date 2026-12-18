@@ -8,7 +8,7 @@ import (
 	"strings"
 	"syscall/js"
 
-	"github.com/monstercameron/GoWebComponents/v8/deprecation"
+	"github.com/monstercameron/GoWebComponents/v8/exp/deprecation"
 	"github.com/monstercameron/GoWebComponents/v8/internal/platform/jsdom"
 	"github.com/monstercameron/GoWebComponents/v8/internal/runtime"
 )

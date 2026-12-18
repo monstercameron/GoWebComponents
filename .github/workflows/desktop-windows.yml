@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - 'desktop/**'
-      - 'kvstate/**'
+      - 'exp/kvstate/**'
       - 'examples/desktop/**'
       - 'tools/gwc/**'
       - 'third_party/wails'
@@ -25,9 +25,9 @@ jobs:
           submodules: recursive
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.27.1'
+          go-version: '1.27.x'
       - name: Portable adapter and persistence race checks
-        run: go test -race ./desktop ./kvstate
+        run: go test -race ./desktop ./exp/kvstate
   windows-webview:
     runs-on: windows-latest
     timeout-minutes: 25
@@ -48,13 +48,13 @@ jobs:
           submodules: recursive
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.27.1'
+          go-version: '1.27.x'
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - name: Portable contracts and JS lifecycle tests
         run: |
-          go test ./desktop ./kvstate
+          go test ./desktop ./exp/kvstate
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --test desktop/desktop.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

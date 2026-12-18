@@ -21,9 +21,9 @@ import (
 
 	"github.com/monstercameron/GoWebComponents/v8/internal/errcode"
 	"github.com/monstercameron/GoWebComponents/v8/internal/telemetryredaction"
-	"github.com/monstercameron/GoWebComponents/v8/serverfn"
+	"github.com/monstercameron/GoWebComponents/v8/exp/serverfn"
 	"github.com/monstercameron/GoWebComponents/v8/telemetry"
-	gwctrace "github.com/monstercameron/GoWebComponents/v8/trace"
+	gwctrace "github.com/monstercameron/GoWebComponents/v8/exp/trace"
 	"github.com/monstercameron/GoWebComponents/v8/ui"
 )
 

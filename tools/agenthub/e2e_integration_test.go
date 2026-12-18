@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/monstercameron/GoWebComponents/v8/agentbridge"
+	"github.com/monstercameron/GoWebComponents/v8/exp/agentbridge"
 	"github.com/monstercameron/GoWebComponents/v8/state"
 )
 

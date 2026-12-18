@@ -7,7 +7,7 @@ import (
 	"strconv"
 
 	"github.com/monstercameron/GoWebComponents/v8/interop"
-	"github.com/monstercameron/GoWebComponents/v8/kvstate"
+	"github.com/monstercameron/GoWebComponents/v8/exp/kvstate"
 )
 
 // StorageWireRecord is the JSON-safe storage record exchanged with a native host.

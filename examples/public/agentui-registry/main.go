@@ -6,7 +6,7 @@ package main
 import (
 	"strings"
 
-	"github.com/monstercameron/GoWebComponents/v8/agentui"
+	"github.com/monstercameron/GoWebComponents/v8/exp/agentui"
 	"github.com/monstercameron/GoWebComponents/v8/examples/internal/exampleboot"
 	_ "github.com/monstercameron/GoWebComponents/v8/examples/internal/examplelog"
 

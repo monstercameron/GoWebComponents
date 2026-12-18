@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/monstercameron/GoWebComponents/v8/agentui"
+	"github.com/monstercameron/GoWebComponents/v8/exp/agentui"
 )
 
 // runAgentUICommand routes `gwc agentui check <file.json>` — validating an agent-emitted UI

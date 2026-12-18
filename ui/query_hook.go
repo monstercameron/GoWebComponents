@@ -2,7 +2,7 @@ package ui
 
 import (
 	"github.com/monstercameron/GoWebComponents/v8/internal/runtime"
-	"github.com/monstercameron/GoWebComponents/v8/query"
+	"github.com/monstercameron/GoWebComponents/v8/exp/query"
 )
 
 // UseQuery subscribes the calling component to a key in a query.Cache and returns the

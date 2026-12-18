@@ -21,7 +21,7 @@ import (
 
 	"github.com/monstercameron/GoWebComponents/v8/internal/diagnostics"
 	"github.com/monstercameron/GoWebComponents/v8/internal/telemetryredaction"
-	"github.com/monstercameron/GoWebComponents/v8/serverfn"
+	"github.com/monstercameron/GoWebComponents/v8/exp/serverfn"
 	"github.com/monstercameron/GoWebComponents/v8/ui"
 )
 

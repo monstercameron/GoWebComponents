@@ -5,7 +5,7 @@ package main
 import (
 	"context"
 
-	"github.com/monstercameron/GoWebComponents/v8/db/sqlite"
+	"github.com/monstercameron/GoWebComponents/v8/exp/db/sqlite"
 	"github.com/monstercameron/GoWebComponents/v8/examples/internal/exampleboot"
 	_ "github.com/monstercameron/GoWebComponents/v8/examples/internal/examplelog"
 
