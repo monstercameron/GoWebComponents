@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/monstercameron/GoWebComponents/v8/state"
+	asynctest "github.com/monstercameron/GoWebComponents/v8/testkit/async"
 	"github.com/monstercameron/GoWebComponents/v8/ui"
 )
 
@@ -47,66 +48,60 @@ func (parseBackend *externalAtomBackend) setRecord(parseRecord Record, isFound b
 
 // TestBindAtomExternalTombstoneAndCancellation exercises real binding lifecycle and versions.
 func TestBindAtomExternalTombstoneAndCancellation(parseTest *testing.T) {
-	parseContext, parseCancel := context.WithCancel(context.Background())
-	defer parseCancel()
-	parseName := parseTest.Name()
-	parseBackend := &externalAtomBackend{parseRecord: Record{Key: "a", Version: 8}, parseSaved: make(chan Record, 4)}
-	var parseAtom state.Atom[int]
-	if _, parseErr := ui.RenderToString(ui.CreateElement(func() ui.Node {
-		parseAtom = state.UseAtom(parseName, 4)
+	asynctest.NoGoroutineLeaks(parseTest)
+	name := parseTest.Name()
+	var atom state.Atom[int]
+	if _, err := ui.RenderToString(ui.CreateElement(func() ui.Node {
+		atom = state.UseAtom(name, 4)
 		return nil
-	})); parseErr != nil {
-		parseTest.Fatal(parseErr)
+	})); err != nil {
+		parseTest.Fatal(err)
 	}
-	parseBound := BindAtom(parseContext, parseAtom, "a", Options{Name: parseName, Backend: parseBackend, ExternalInvalidation: true, Conflict: Versioned{}, Strategy: Immediate{}})
-	parseDeadline := time.Now().Add(time.Second)
-	for {
+
+	asynctest.Bubble(parseTest, func(s *asynctest.BubbleScope) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		backend := &externalAtomBackend{parseRecord: Record{Key: "a", Version: 8}, parseSaved: make(chan Record, 4)}
+		bound := BindAtom(ctx, atom, "a", Options{Name: name, Backend: backend, ExternalInvalidation: true, Conflict: Versioned{}, Strategy: Immediate{}})
+
+		s.Wait()
 		hubsMu.Lock()
-		parseHub := externalHubs[parseName]
+		hub := externalHubs[name]
 		hubsMu.Unlock()
-		if parseHub != nil && !parseBound.Loading() {
-			break
+		if hub == nil || bound.Loading() {
+			s.T.Fatal("binding never subscribed")
 		}
-		if time.Now().After(parseDeadline) {
-			parseTest.Fatal("binding never subscribed")
+
+		bound.Set(9)
+		select {
+		case record := <-backend.parseSaved:
+			if record.Version != 9 {
+				s.T.Fatalf("recreation version = %d", record.Version)
+			}
+		case <-time.After(time.Second):
+			s.T.Fatal("no persisted write")
 		}
-		time.Sleep(time.Millisecond)
-	}
-	parseBound.Set(9)
-	select {
-	case parseRecord := <-parseBackend.parseSaved:
-		if parseRecord.Version != 9 {
-			parseTest.Fatalf("recreation version = %d", parseRecord.Version)
+		backend.setRecord(Record{Key: "a", Version: 7}, false)
+		Invalidate(name)
+		if bound.Get() != 9 {
+			s.T.Fatal("stale tombstone reset local value")
 		}
-	case <-time.After(time.Second):
-		parseTest.Fatal("no persisted write")
-	}
-	parseBackend.setRecord(Record{Key: "a", Version: 7}, false)
-	Invalidate(parseName)
-	if parseBound.Get() != 9 {
-		parseTest.Fatal("stale tombstone reset local value")
-	}
-	parseBackend.setRecord(Record{Key: "a", Version: 10}, false)
-	Invalidate(parseName)
-	if parseBound.Get() != 4 {
-		parseTest.Fatal("new tombstone did not reset initial value")
-	}
-	parseCancel()
-	parseBound.Set(77)
-	if parseBound.Get() != 4 {
-		parseTest.Fatal("cancelled binding changed atom")
-	}
-	parseDeadline = time.Now().Add(time.Second)
-	for {
+		backend.setRecord(Record{Key: "a", Version: 10}, false)
+		Invalidate(name)
+		if bound.Get() != 4 {
+			s.T.Fatal("new tombstone did not reset initial value")
+		}
+		cancel()
+		s.Wait()
+		bound.Set(77)
+		if bound.Get() != 4 {
+			s.T.Fatal("cancelled binding changed atom")
+		}
 		hubsMu.Lock()
-		parseHub := externalHubs[parseName]
+		hub = externalHubs[name]
 		hubsMu.Unlock()
-		if parseHub == nil {
-			break
+		if hub != nil {
+			s.T.Fatal("cancelled binding retained watcher")
 		}
-		if time.Now().After(parseDeadline) {
-			parseTest.Fatal("cancelled binding retained watcher")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	})
 }

@@ -20,6 +20,7 @@ package query
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -70,6 +71,24 @@ type Result[T any] struct {
 	Stale bool
 	// Fetching is true when a background or foreground fetch is in flight.
 	Fetching bool
+}
+
+// Map transforms a successful Result[T]'s Data through fn while preserving
+// Err, Status, UpdatedAt, Stale, and Fetching. If Status is not StatusSuccess
+// or fn is nil, Data is left as the zero value of U.
+func (r Result[T]) Map[U any](fn func(T) U) Result[U] {
+	var data U
+	if r.Status == StatusSuccess && fn != nil {
+		data = fn(r.Data)
+	}
+	return Result[U]{
+		Data:      data,
+		Err:       r.Err,
+		Status:    r.Status,
+		UpdatedAt: r.UpdatedAt,
+		Stale:     r.Stale,
+		Fetching:  r.Fetching,
+	}
 }
 
 // entry is the cache's per-key record. All access is guarded by Cache.mu.
@@ -176,6 +195,15 @@ func WithClock(parseNow func() time.Time) Option {
 	return func(parseC *Cache) { parseC.now = parseNow }
 }
 
+// Config configures a Cache via [NewWithConfig]. Zero-valued fields use defaults:
+// StaleTime 0 (always revalidate), MaxEntries [DefaultMaxEntries] (negative disables
+// the bound), and Now [time.Now].
+type Config struct {
+	StaleTime  time.Duration
+	MaxEntries int
+	Now        func() time.Time
+}
+
 // New creates an empty cache with the given options.
 func New(parseOpts ...Option) *Cache {
 	parseC := &Cache{
@@ -187,6 +215,24 @@ func New(parseOpts ...Option) *Cache {
 		parseOpt(parseC)
 	}
 	return parseC
+}
+
+// NewWithConfig creates an empty cache from a struct configuration.
+func NewWithConfig(cfg Config) *Cache {
+	maxEntries := DefaultMaxEntries
+	if cfg.MaxEntries != 0 {
+		maxEntries = cfg.MaxEntries
+	}
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	return &Cache{
+		entries:    map[string]*entry{},
+		staleTime:  cfg.StaleTime,
+		now:        nowFn,
+		maxEntries: maxEntries,
+	}
 }
 
 // ensureEntry returns the entry for key, creating it if absent, and marks it as
@@ -382,13 +428,7 @@ func (parseC *Cache) pushOptimisticLayerLocked(parseE *entry, parseOptimistic an
 // reported against the current state without clobbering that newer write.
 // Caller holds mu.
 func settleOptimisticLayerLocked[T any](parseC *Cache, parseE *entry, parseLayer *optimisticLayer, parseVal T, parseErr error) Result[T] {
-	parseIsLive := false
-	for _, parseOther := range parseE.layers {
-		if parseOther == parseLayer {
-			parseIsLive = true
-			break
-		}
-	}
+	parseIsLive := slices.Contains(parseE.layers, parseLayer)
 	if parseIsLive {
 		parseLayer.isPending = false
 		if parseErr != nil {
@@ -486,6 +526,51 @@ func (parseC *Cache) Peek(parseKey string) (any, bool) {
 		return parseE.data, true
 	}
 	return nil, false
+}
+
+// Fetch returns the cached value for key when fresh; otherwise it invokes fn,
+// coalescing concurrent calls for the same key into one invocation.
+func (c *Cache) Fetch[T any](key string, fn func() (T, error)) Result[T] {
+	return Fetch(c, key, fn)
+}
+
+// SWR returns the cached value immediately and starts a background refresh when
+// the data is missing or stale.
+func (c *Cache) SWR[T any](key string, fn func() (T, error), onUpdate func(Result[T])) Result[T] {
+	return SWR(c, key, fn, onUpdate)
+}
+
+// Mutate applies an optimistic value to key immediately, runs fn, and commits
+// the returned value on success or rolls back on error.
+func (c *Cache) Mutate[T any](key string, optimistic T, fn func() (T, error)) Result[T] {
+	return Mutate(c, key, optimistic, fn)
+}
+
+// MutateAsync applies an optimistic value to key immediately and runs fn in the
+// background, invoking onSettled with the final Result when done.
+func (c *Cache) MutateAsync[T any](key string, optimistic T, fn func() (T, error), onSettled func(Result[T])) {
+	MutateAsync(c, key, optimistic, fn, onSettled)
+}
+
+// Snapshot returns the current typed result for key without triggering a fetch.
+func (c *Cache) Snapshot[T any](key string) Result[T] {
+	return Snapshot[T](c, key)
+}
+
+// PeekAs returns the cached value for key typed as T without triggering a fetch.
+func (c *Cache) PeekAs[T any](key string) (T, bool) {
+	raw, ok := c.Peek(key)
+	if !ok {
+		var zero T
+		return zero, false
+	}
+	typed, ok := raw.(T)
+	return typed, ok
+}
+
+// SetTyped seeds or overwrites the cached value for key with a typed value.
+func (c *Cache) SetTyped[T any](key string, value T) {
+	c.Set(key, value)
 }
 
 // Invalidate marks key stale so the next Fetch/SWR refetches it. In-flight fetches are

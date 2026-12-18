@@ -82,6 +82,28 @@ func (parseR Result) Error() string {
 
 const maxValidateDepth = 16
 
+// isUUIDString reports whether s is a valid RFC 9562 canonical UUID string
+// (8-4-4-4-12 hexadecimal digits) without importing stdlib uuid/crypto/rand
+// (which would pull crypto/internal/fips140 into js/wasm binaries) or allocating.
+func isUUIDString(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := range 36 {
+		b := s[i]
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if b != '-' {
+				return false
+			}
+			continue
+		}
+		if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
 // isSpaceByte reports whether parseB is one of the five bytes the RE2 \s class
 // matches: tab, line feed, form feed, carriage return and space. Unicode spaces
 // and vertical tab are NOT whitespace here.
@@ -208,7 +230,6 @@ func isDigitByte(parseB byte) bool {
 	return parseB >= '0' && parseB <= '9'
 }
 
-
 // Struct validates v — a struct or a (possibly nil) pointer to a struct — against
 // the `validate` tags on its exported fields, recursing into nested struct fields
 // with dotted field paths (e.g. "address.zip"). A nil pointer or non-struct value
@@ -331,7 +352,7 @@ func fieldName(parseField reflect.StructField) string {
 	if parseJSON == "" {
 		return parseField.Name
 	}
-	parseName := strings.Split(parseJSON, ",")[0]
+	parseName, _, _ := strings.Cut(parseJSON, ",")
 	if parseName == "" || parseName == "-" {
 		return parseField.Name
 	}
@@ -463,6 +484,10 @@ func applyRule(parseField, parseRule, parseArg string, parseValue reflect.Value)
 	case "numeric":
 		if parseStr, parseOK := stringValue(parseValue); parseOK && parseStr != "" && !isNumericString(parseStr) {
 			return parseFail("must contain only digits")
+		}
+	case "uuid":
+		if str, ok := stringValue(parseValue); ok && str != "" && !isUUIDString(str) {
+			return parseFail("must be a valid UUID")
 		}
 	default:
 		// Not a built-in rule: dispatch to a custom rule if one is registered, else ignore it

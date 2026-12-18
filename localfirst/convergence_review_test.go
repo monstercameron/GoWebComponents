@@ -20,7 +20,7 @@ func buildRandomTexts(parseRand *rand.Rand, parseReplicas int) []*Text {
 	for parseIndex := range parseTexts {
 		parseTexts[parseIndex] = NewText(fmt.Sprintf("r%d", parseIndex))
 	}
-	for parseStep := 0; parseStep < 60; parseStep++ {
+	for range 60 {
 		parseText := parseTexts[parseRand.Intn(parseReplicas)]
 		switch parseRand.Intn(5) {
 		case 0, 1, 2:
@@ -44,7 +44,7 @@ func TestTextMergeConvergesUnderAnyOrderAndDuplicates(parseT *testing.T) {
 		parseTexts := buildRandomTexts(parseRand, 4)
 
 		var parseWant string
-		for parseTrial := 0; parseTrial < 6; parseTrial++ {
+		for parseTrial := range 6 {
 			parseOrder := parseRand.Perm(len(parseTexts))
 			parseFresh := NewText("observer")
 			for _, parseIndex := range parseOrder {
@@ -202,7 +202,7 @@ func TestReplicaAuthorityConvergesUnderRandomSyncOrder(parseT *testing.T) {
 		parseRand := rand.New(rand.NewSource(parseSeed))
 		parseAuthority := NewAuthority()
 		parseReplicas := []*Replica{NewReplica("a"), NewReplica("b"), NewReplica("c")}
-		for parseStep := 0; parseStep < 80; parseStep++ {
+		for range 80 {
 			parseReplica := parseReplicas[parseRand.Intn(len(parseReplicas))]
 			parseKey := fmt.Sprintf("k%d", parseRand.Intn(4))
 			switch parseRand.Intn(5) {
@@ -214,7 +214,7 @@ func TestReplicaAuthorityConvergesUnderRandomSyncOrder(parseT *testing.T) {
 				Sync(parseReplica, parseAuthority)
 			}
 		}
-		for parseRound := 0; parseRound < 2; parseRound++ {
+		for range 2 {
 			for _, parseReplica := range parseReplicas {
 				Sync(parseReplica, parseAuthority)
 			}

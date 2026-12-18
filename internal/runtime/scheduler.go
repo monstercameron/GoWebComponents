@@ -205,7 +205,7 @@ func (parseRt *Runtime) scheduleUpdateWithLane(parseLane UpdateLane, shouldRecor
 	// allocations.  The roots form a stable two-fiber cycle (current.alternate
 	// is the previous generation, which becomes the next wip), so there is no
 	// growing chain to leak and isFiberDirty only ever follows one hop.
-	wipRoot, reusedCold := acquireWorkInProgressForOverwrite(parseRt.currentRoot)
+	wipRoot, reusedCold := parseRt.acquireWorkInProgressForOverwrite(parseRt.currentRoot)
 	parseRt.wipRoot = wipRoot
 	*parseRt.wipRoot = Fiber{
 		typeOf:       parseRt.currentRoot.typeOf,
@@ -293,11 +293,24 @@ func (parseRt *Runtime) continueDiscreteWorkLoop() {
 func (parseRt *Runtime) continueWorkLoopWithDeadline(parseDeadline Deadline) {
 	defer func() {
 		if parseRecovered := recover(); parseRecovered != nil {
-			parseFiber := parseRt.nextUnitOfWork
+			parseFiber := parseRt.activeCommitFiber
+			parsePhase := parseRt.activeCommitPhase
+			if parseFiber == nil {
+				parseFiber = parseRt.nextUnitOfWork
+			}
 			if parseFiber == nil && parseRt.wipRoot != nil {
 				parseFiber = parseRt.hydrationDiagnosticFiber(parseRt.wipRoot)
 			}
-			_, _ = finalizeUnhandledPanicContext("runtime", PanicPhaseDeferred, panicSubject(parseFiber), diagnosticPathForFiber(parseFiber), diagnosticComponentStack(parseFiber), parseRecovered)
+			if parsePhase == "" {
+				parsePhase = PanicPhaseDeferred
+			}
+			parseRt.activeCommitFiber = nil
+			parseRt.activeCommitPhase = ""
+			if len(parseRt.pendingCleanBoundaries) > 0 {
+				clear(parseRt.pendingCleanBoundaries)
+				parseRt.pendingCleanBoundaries = parseRt.pendingCleanBoundaries[:0]
+			}
+			_, _ = finalizeUnhandledPanicContext("runtime", parsePhase, panicSubject(parseFiber), diagnosticPathForFiber(parseFiber), diagnosticComponentStack(parseFiber), parseRecovered)
 			parseRt.recoverWorkLoopState()
 			return
 		}
@@ -372,7 +385,19 @@ func (parseRt *Runtime) workLoop(parseDeadline Deadline) {
 
 	// Inline check for common case
 	for parseRt.nextUnitOfWork != nil && !shouldYield {
-		parseRt.nextUnitOfWork = parseRt.performUnitOfWork(parseRt.nextUnitOfWork)
+		parseCur := parseRt.nextUnitOfWork
+		// Fast-skip clean, childless host leaves without entering
+		// performUnitOfWork (dominates large list appends, refreshes, and
+		// partial subtree updates).
+		if !parseCur.dirty && !parseCur.subtreeDirty && !parseCur.needsUpdate &&
+			!parseCur.needsChildReconcile && parseCur.hooks == nil &&
+			parseCur.alternate != nil && parseCur.alternate.child == nil &&
+			parseCur.hydration == nil && parseCur.effectTag != effectTagPlacement &&
+			!parseCur.portalUnresolved && !parseCur.fineGrained {
+			parseRt.nextUnitOfWork = parseRt.getNextSiblingUnitOfWork(parseCur)
+			continue
+		}
+		parseRt.nextUnitOfWork = parseRt.performUnitOfWork(parseCur)
 		parseUnits++
 		parseRt.profiling.processedUnits++
 
@@ -417,12 +442,18 @@ func (parseRt *Runtime) Render(parseElement *Element, parseContainer DOMNode) {
 	parseRt.updateScheduled = true
 	parseRt.schedulerState.beginScheduledLocked(UpdateLaneSync)
 
+	// Switching to a different target container starts a fresh tree rather than
+	// diffing against and mutating DOM nodes owned by the previous container.
+	if parseRt.currentRoot != nil && !IsDOMNodeNull(parseRt.currentRoot.dom) && !IsDOMNodeNull(parseContainer) && !IsSameDOMNode(parseRt.currentRoot.dom, parseContainer) {
+		parseRt.currentRoot = nil
+	}
+
 	// Optimization: Break the alternate chain on the current root
 	if parseRt.currentRoot != nil {
 		parseRt.currentRoot.alternate = nil
 	}
 
-	wipRoot, reusedCold := acquireWorkInProgressForOverwrite(parseRt.currentRoot)
+	wipRoot, reusedCold := parseRt.acquireWorkInProgressForOverwrite(parseRt.currentRoot)
 	parseRt.wipRoot = wipRoot
 	parseChildren := []any{parseElement}
 	*parseRt.wipRoot = Fiber{
@@ -529,7 +560,7 @@ func (parseRt *Runtime) Hydrate(parseElement *Element, parseContainer DOMNode) {
 		parseRt.currentRoot.alternate = nil
 	}
 
-	wipRoot, reusedCold := acquireWorkInProgressForOverwrite(parseRt.currentRoot)
+	wipRoot, reusedCold := parseRt.acquireWorkInProgressForOverwrite(parseRt.currentRoot)
 	parseRt.wipRoot = wipRoot
 	parseChildren := []any{parseElement}
 	*parseRt.wipRoot = Fiber{

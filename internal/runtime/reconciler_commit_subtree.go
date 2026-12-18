@@ -157,16 +157,132 @@ func isSerializableHostFiber(parseFiber *Fiber) bool {
 // path used to validate here and then call writeSSRCompactAttrs, which sorted,
 // normalized, and validated every name a second time. Large append runs spend
 // enough time in this wasm loop for that duplicate safety check to dominate.
-func writeSerializedAttrsRoundTrip(parseBuilder *strings.Builder, parseAttrs []HostAttr) bool {
-	if len(parseAttrs) == 0 {
-		return true
+// htmlEscapeTable marks the 5 HTML-escapable bytes in a 256-byte lookup table
+// so the hot loop does a single indexed load with zero switch overhead on
+// spaces, hyphens, digits, slashes, and UTF-8 bytes.
+var htmlEscapeTable = [256]uint8{
+	'&':  1,
+	'\'': 2,
+	'<':  3,
+	'>':  4,
+	'"':  5,
+}
+
+var htmlEscapeStrings = [6]string{
+	"",
+	"&amp;",
+	"&#39;",
+	"&lt;",
+	"&gt;",
+	"&#34;",
+}
+
+// isLowerASCIIAlphaNumDash reports whether s is non-empty and consists solely
+// of lowercase ASCII letters, digits, or '-' (true for 99.9% of HTML tags).
+func isLowerASCIIAlphaNumDash(s string) bool {
+	if len(s) == 0 {
+		return false
 	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// isLowerASCIIAttrName reports whether s is non-empty and consists solely of
+// lowercase ASCII letters, digits, '-', '_', or ':' — skipping strings.ToLower
+// and full SSR validation for the dominant compact-attr path.
+func isLowerASCIIAttrName(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == ':' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// mayBeURLBearingAttr is a fast first-byte filter for urlBearingSSRAttr so
+// common attributes like "class", "id", "data-*", "aria-*", "role", "title"
+// never enter strings.ToLower or the full switch.
+func mayBeURLBearingAttr(name string) bool {
+	if len(name) < 3 {
+		return false
+	}
+	switch name[0] {
+	case 'h':
+		return name == "href"
+	case 's':
+		return name == "src" || name == "srcdoc"
+	case 'a':
+		return name == "action"
+	case 'f':
+		return name == "formaction"
+	case 'p':
+		return name == "poster"
+	case 'c':
+		return name == "cite"
+	case 'd':
+		return name == "data"
+	case 'x':
+		return name == "xlink:href"
+	default:
+		return false
+	}
+}
+
+// appendSerializedAttrsRoundTrip appends compact attributes into buf only when
+// every attribute survives the SSR writer byte-for-byte.
+func appendSerializedAttrsRoundTrip(buf []byte, parseAttrs []HostAttr) ([]byte, bool) {
+	if len(parseAttrs) == 0 {
+		return buf, true
+	}
+	if len(parseAttrs) == 1 {
+		parseAttr := parseAttrs[0]
+		parseName := compactAttrPropName(parseAttr.Name)
+		if isEmptyEquivalentAttr(parseName, parseAttr.Value) {
+			return buf, true
+		}
+		if !isLowerASCIIAttrName(parseName) {
+			parseName = normalizeSSRAttrName(parseName)
+			if !isValidSSRAttrName(parseName) {
+				return buf, false
+			}
+		}
+		if mayBeURLBearingAttr(parseName) && sanitizeSSRURLValue(parseAttr.Value) != parseAttr.Value {
+			return buf, false
+		}
+		buf = append(buf, ' ')
+		buf = append(buf, parseName...)
+		buf = append(buf, '=', '"')
+		buf = appendSerializedEscapedBytes(buf, parseAttr.Value)
+		buf = append(buf, '"')
+		return buf, true
+	}
+
 	var parseStorage [16]HostAttr
 	parsePairs := parseStorage[:0]
 	for _, parseAttr := range parseAttrs {
 		parseName := compactAttrPropName(parseAttr.Name)
 		if isEmptyEquivalentAttr(parseName, parseAttr.Value) {
 			continue
+		}
+		if !isLowerASCIIAttrName(parseName) {
+			parseName = normalizeSSRAttrName(parseName)
+			if !isValidSSRAttrName(parseName) {
+				return buf, false
+			}
+		}
+		if mayBeURLBearingAttr(parseName) && sanitizeSSRURLValue(parseAttr.Value) != parseAttr.Value {
+			return buf, false
 		}
 		parsePairs = append(parsePairs, HostAttr{Name: parseName, Value: parseAttr.Value})
 	}
@@ -179,23 +295,28 @@ func writeSerializedAttrsRoundTrip(parseBuilder *strings.Builder, parseAttrs []H
 		}
 		parsePairs[parseSlot] = parsePair
 	}
-	for parseIndex := range parsePairs {
-		parseName := normalizeSSRAttrName(parsePairs[parseIndex].Name)
-		if !isValidSSRAttrName(parseName) {
-			return false
-		}
-		if urlBearingSSRAttr(parseName) && sanitizeSSRURLValue(parsePairs[parseIndex].Value) != parsePairs[parseIndex].Value {
-			return false
-		}
-		parsePairs[parseIndex].Name = parseName
-	}
 	for _, parsePair := range parsePairs {
-		parseBuilder.WriteByte(' ')
-		parseBuilder.WriteString(parsePair.Name)
-		parseBuilder.WriteString(`="`)
-		writeSerializedEscapedString(parseBuilder, parsePair.Value)
-		parseBuilder.WriteByte('"')
+		buf = append(buf, ' ')
+		buf = append(buf, parsePair.Name...)
+		buf = append(buf, '=', '"')
+		buf = appendSerializedEscapedBytes(buf, parsePair.Value)
+		buf = append(buf, '"')
 	}
+	return buf, true
+}
+
+// writeSerializedAttrsRoundTrip appends serialized compact attributes into
+// parseBuilder using appendSerializedAttrsRoundTrip.
+func writeSerializedAttrsRoundTrip(parseBuilder *strings.Builder, parseAttrs []HostAttr) bool {
+	if parseBuilder == nil {
+		return false
+	}
+	var scratch [256]byte
+	buf, ok := appendSerializedAttrsRoundTrip(scratch[:0], parseAttrs)
+	if !ok {
+		return false
+	}
+	parseBuilder.Write(buf)
 	return true
 }
 
@@ -209,6 +330,44 @@ func isDeferredCommitHostFiber(parseFiber *Fiber) bool {
 	}
 	parseTag, parseOk := parseFiber.typeOf.(string)
 	return parseOk && parseTag != "FRAGMENT"
+}
+
+// isPassThroughComponentWrapper reports whether fiber is a DOM-less
+// single-child wrapper (component or fragment) whose sole child can be
+// serialized transparently as a direct DOM child of the enclosing parent.
+func isPassThroughComponentWrapper(fiber *Fiber) bool {
+	if fiber == nil || !IsDOMNodeNull(fiber.dom) || fiber.hydration != nil || fiber.fineGrained {
+		return false
+	}
+	if fiber.child == nil || fiber.child.sibling != nil {
+		return false
+	}
+	switch t := fiber.typeOf.(type) {
+	case string:
+		return t == "FRAGMENT"
+	case *PortalElementType, *ReactiveTextElementType, *ReactiveRegionElementType,
+		*ErrorBoundaryType, *AsyncBoundaryElementType:
+		return false
+	default:
+		return true
+	}
+}
+
+// unwrapSerializableMountFiber descends through pass-through single-child
+// component/fragment wrappers to the underlying host placement fiber.
+func unwrapSerializableMountFiber(fiber *Fiber) *Fiber {
+	for fiber != nil {
+		if _, isHost := fiber.typeOf.(string); isHost {
+			if fiber.typeOf != "FRAGMENT" {
+				return fiber
+			}
+		}
+		if !isPassThroughComponentWrapper(fiber) {
+			return nil
+		}
+		fiber = fiber.child
+	}
+	return nil
 }
 
 // tryCommitSerializedSubtree mounts one placement fiber's entire subtree from
@@ -228,13 +387,16 @@ func (parseRt *Runtime) tryCommitSerializedSubtree(parseFiber *Fiber) bool {
 		return false
 	}
 
-	var parseBuilder strings.Builder
+	buf := parseRt.mountHTMLBuf[:0]
+	var ok bool
 	parseHostCount := 0
-	if !serializeMountSubtree(parseFiber, &parseBuilder, &parseHostCount) || parseHostCount < serializedMountMinHosts {
+	buf, ok = serializeMountSubtreeBytes(parseFiber, buf, &parseHostCount)
+	parseRt.mountHTMLBuf = buf
+	if !ok || parseHostCount < serializedMountMinHosts {
 		return false
 	}
 
-	parseRoot := parseSubtreeAdapter.CreateHTMLSubtree(parseBuilder.String())
+	parseRoot := parseSubtreeAdapter.CreateHTMLSubtree(string(buf))
 	if IsDOMNodeNull(parseRoot) {
 		return false
 	}
@@ -266,14 +428,25 @@ type htmlFragmentAppendDOMAdapter interface {
 	AppendHTMLFragment(parseParent DOMNode, parseHTML string) bool
 }
 
+// serializedChildBindDOMAdapter is the optional capability for binding a
+// contiguous run of already-mounted child DOM nodes in one bridge call.
+type serializedChildBindDOMAdapter interface {
+	BindSerializedChildren(parseParent DOMNode, parseStartIndex int, parseCount int) []DOMNode
+}
+
+// tailRemoveDOMAdapter is the optional capability for removing a contiguous
+// trailing run of direct DOM children (or clearing all children when count < 0)
+// in a single bridge call without first binding those children into Go handles.
+type tailRemoveDOMAdapter interface {
+	RemoveTrailingChildren(parseParent DOMNode, parseCount int) bool
+}
+
 // prepareSerializedSiblingRuns pre-mounts maximal runs of consecutive
-// eligible placement siblings from ONE combined HTML parse. Flat lists are
-// the motivating shape: each row is a one-host subtree, too small for
-// tryCommitSerializedSubtree, so a 200-row mount previously paid one
-// template parse per row. Run members keep effectTagPlacement with their dom
-// pre-bound — the normal commit recursion appends them in order through the
-// existing batched append — while their descendants are bound and cleared
-// exactly like the single-subtree path.
+// eligible placement siblings from ONE combined HTML parse. Flat lists and
+// component-wrapped lists (e.g. typed cards or hook cells) serialize into a
+// pooled byte buffer. Both full-container mounts and pure trailing appends
+// land directly through AppendHTMLFragment in two bridge calls with zero
+// per-child GetNextSibling crossings.
 func (parseRt *Runtime) prepareSerializedSiblingRuns(parseParent *Fiber, parseDomParent DOMNode) {
 	if parseRt == nil || parseParent == nil || parseParent.child == nil {
 		return
@@ -283,27 +456,36 @@ func (parseRt *Runtime) prepareSerializedSiblingRuns(parseParent *Fiber, parseDo
 		return
 	}
 
-	var parseBuilder strings.Builder
-	var parseRun []*Fiber
+	buf := parseRt.mountHTMLBuf[:0]
+	parseRun := parseRt.mountRunScratch[:0]
 	parseHostCount := 0
-	parseCanDirectAppend := true
+	// Direct AppendHTMLFragment is valid whenever the run reaches the tail of
+	// parseParent.child, no child-order repair is pending, and no earlier
+	// sibling still waits to be placed by commitWork (existing committed
+	// siblings ahead of a trailing append are already in the DOM).
+	hasPriorUnmountedPlacement := false
+	canDirectAppendAtTail := !parseParent.needsChildOrder
 
-	parseFlush := func(parseAllowDirectAppend bool) {
-		if len(parseRun) >= 2 && parseHostCount >= serializedMountMinHosts && parseBuilder.Len() > 0 {
-			if parseAllowDirectAppend && parseCanDirectAppend {
+	parseFlush := func(parseAtTail bool) {
+		if len(parseRun) >= 2 && parseHostCount >= serializedMountMinHosts && len(buf) > 0 {
+			if parseAtTail && canDirectAppendAtTail && !hasPriorUnmountedPlacement {
 				if parseAppendAdapter, parseAppendOk := parseRt.domAdapter.(htmlFragmentAppendDOMAdapter); parseAppendOk &&
-					!IsDOMNodeNull(parseDomParent) && parseAppendAdapter.AppendHTMLFragment(parseDomParent, parseBuilder.String()) {
+					!IsDOMNodeNull(parseDomParent) && parseAppendAdapter.AppendHTMLFragment(parseDomParent, string(buf)) {
 					for _, parseMember := range parseRun {
 						markSerializedRootUnbound(parseMember)
+						for parseWrapper := parseMember.parent; parseWrapper != nil && parseWrapper != parseParent && IsDOMNodeNull(parseWrapper.dom); parseWrapper = parseWrapper.parent {
+							parseWrapper.subtreeCommit = false
+						}
 						parseRt.profiling.serializedMountRoots++
 					}
-					parseBuilder.Reset()
+					buf = buf[:0]
+					clear(parseRun)
 					parseRun = parseRun[:0]
 					parseHostCount = 0
 					return
 				}
 			}
-			parseFragment := parseFragmentAdapter.CreateHTMLFragment(parseBuilder.String())
+			parseFragment := parseFragmentAdapter.CreateHTMLFragment(string(buf))
 			if !IsDOMNodeNull(parseFragment) {
 				parseDomChild := parseRt.domAdapter.GetFirstChild(parseFragment)
 				for _, parseMember := range parseRun {
@@ -320,29 +502,49 @@ func (parseRt *Runtime) prepareSerializedSiblingRuns(parseParent *Fiber, parseDo
 				}
 			}
 		}
-		parseBuilder.Reset()
+		buf = buf[:0]
+		clear(parseRun)
 		parseRun = parseRun[:0]
 		parseHostCount = 0
 	}
 
 	for parseChild := parseParent.child; parseChild != nil; parseChild = parseChild.sibling {
-		parsePreLen := parseBuilder.Len()
-		parsePreHosts := parseHostCount
-		if serializeMountSubtree(parseChild, &parseBuilder, &parseHostCount) {
-			parseRun = append(parseRun, parseChild)
-			continue
+		var parseTarget *Fiber
+		if parseTag, isHost := parseChild.typeOf.(string); isHost && parseTag != "FRAGMENT" {
+			if parseChild.effectTag == effectTagPlacement && IsDOMNodeNull(parseChild.dom) {
+				parseTarget = parseChild
+			}
+		} else if parseChild.subtreeCommit || parseChild.effectTag == effectTagPlacement {
+			parseCandidate := unwrapSerializableMountFiber(parseChild)
+			if parseCandidate != nil && parseCandidate.effectTag == effectTagPlacement && IsDOMNodeNull(parseCandidate.dom) {
+				parseTarget = parseCandidate
+			}
 		}
-		// Member ineligible: discard its partial serialization and close the
-		// current run.
-		parseTruncated := parseBuilder.String()[:parsePreLen]
-		parseHostCount = parsePreHosts
-		parseKept := parseTruncated
-		parseBuilder.Reset()
-		parseBuilder.WriteString(parseKept)
-		parseCanDirectAppend = false
-		parseFlush(false)
+		if parseTarget != nil {
+			parsePreLen := len(buf)
+			parsePreHosts := parseHostCount
+			var ok bool
+			buf, ok = serializeMountSubtreeBytes(parseTarget, buf, &parseHostCount)
+			if ok {
+				parseRun = append(parseRun, parseTarget)
+				continue
+			}
+			// O(1) rollback: simply reslice the byte buffer.
+			buf = buf[:parsePreLen]
+			parseHostCount = parsePreHosts
+		}
+		// Member ineligible (already committed sibling, or unserializable placement).
+		if len(parseRun) > 0 {
+			parseFlush(false)
+			hasPriorUnmountedPlacement = true
+		}
+		if parseChild.effectTag == effectTagPlacement || isDeferredCommitHostFiber(parseChild) {
+			hasPriorUnmountedPlacement = true
+		}
 	}
 	parseFlush(true)
+	parseRt.mountHTMLBuf = buf
+	parseRt.mountRunScratch = parseRun
 }
 
 // markSerializedRootUnbound records that a directly appended serialized root
@@ -353,146 +555,137 @@ func markSerializedRootUnbound(parseFiber *Fiber) {
 	}
 	parseFiber.dom = nil
 	parseFiber.effectTag = effectTagNone
+	parseFiber.subtreeCommit = false
 	parseFiber.serializedUnbound = true
 	markSerializedDescendantsUnbound(parseFiber)
 }
 
-// serializeMountSubtree writes one fiber subtree as HTML, reporting false as
-// soon as any node falls outside the eligible shape: a mounted-from-scratch
-// typed fast-lane host (no props map, no events, no refs) whose children are
-// either direct text or exclusively more such hosts. Attribute serialization
-// reuses the SSR compact writer for sanitization and escaping parity.
-func serializeMountSubtree(parseFiber *Fiber, parseBuilder *strings.Builder, parseHostCount *int) bool {
-	return serializeMountSubtreeWithin(parseFiber, parseBuilder, parseHostCount, nil)
+func serializeMountSubtreeBytes(parseFiber *Fiber, buf []byte, parseHostCount *int) ([]byte, bool) {
+	var ancestorStorage [16]string
+	return serializeMountSubtreeWithinBytes(parseFiber, buf, parseHostCount, ancestorStorage[:0])
 }
 
-// serializeMountSubtreeWithin carries the enclosing tags so a non-nesting tag
-// can be refused when it appears inside itself. parseAncestors holds only tags
-// inside the serialized subtree; it starts empty at each serialization root.
-func serializeMountSubtreeWithin(parseFiber *Fiber, parseBuilder *strings.Builder, parseHostCount *int, parseAncestors []string) bool {
+// serializeMountSubtreeWithinBytes carries the enclosing tags so a non-nesting
+// tag can be refused when it appears inside itself. parseAncestors holds only
+// tags inside the serialized subtree; it starts backed by a stack array.
+func serializeMountSubtreeWithinBytes(parseFiber *Fiber, buf []byte, parseHostCount *int, parseAncestors []string) ([]byte, bool) {
 	if parseFiber == nil {
-		return false
+		return buf, false
 	}
 	parseTag, parseOk := parseFiber.typeOf.(string)
 	if !parseOk || parseTag == "TEXT_ELEMENT" || parseTag == "FRAGMENT" {
-		return false
+		return buf, false
 	}
-	// The tag is written raw into the parsed HTML string; anything outside the
-	// conservative tag alphabet would break the positional bind zip (or, with
-	// a hostile name, inject markup). Mirrors jsdom's CreatePreparedElement
-	// guard, which this path bypasses.
-	if !isSafeSerializedMountTag(parseTag) {
-		return false
+	parseLowerTag := parseTag
+	if !isLowerASCIIAlphaNumDash(parseTag) {
+		if !isSafeSerializedMountTag(parseTag) {
+			return buf, false
+		}
+		parseLowerTag = strings.ToLower(parseTag)
 	}
-	parseLowerTag := strings.ToLower(parseTag)
 	if isSerializedMountSVGTag(parseLowerTag) {
-		return false
+		return buf, false
 	}
 	if isSerializedMountReshapedTag(parseLowerTag) {
-		return false
+		return buf, false
 	}
 	if isSerializedMountNonNestingTag(parseLowerTag) {
 		for _, parseAncestor := range parseAncestors {
 			if parseAncestor == parseLowerTag {
-				return false
+				return buf, false
 			}
 		}
 	}
-	// A paragraph may only contain phrasing content. An element child closes the
-	// <p> early and is promoted to a sibling, so the fiber tree and the parsed
-	// tree stop agreeing about depth. Text-only paragraphs — the common case,
-	// and the one the benchmark's cards use — are unaffected.
 	if parseLowerTag == "p" && parseFiber.child != nil {
 		for parseChild := parseFiber.child; parseChild != nil; parseChild = parseChild.sibling {
 			if !isSerializableTextChild(parseChild) {
-				return false
+				return buf, false
 			}
 		}
 	}
 	if !isSerializableHostFiber(parseFiber) || parseFiber.fineGrained ||
 		len(parseFiber.getEventCallbacks()) != 0 || !IsDOMNodeNull(parseFiber.dom) ||
 		parseFiber.hydration != nil || parseFiber.effectTag != effectTagPlacement {
-		return false
+		return buf, false
 	}
-	parseBuilder.WriteByte('<')
-	parseBuilder.WriteString(parseTag)
-	if !writeSerializedAttrsRoundTrip(parseBuilder, parseFiber.getHostAttrs) {
-		return false
+	buf = append(buf, '<')
+	buf = append(buf, parseTag...)
+	var ok bool
+	buf, ok = appendSerializedAttrsRoundTrip(buf, parseFiber.getHostAttrs)
+	if !ok {
+		return buf, false
 	}
 	*parseHostCount++
-	parseBuilder.WriteByte('>')
-	if isVoidElement(parseTag) {
-		return parseFiber.child == nil && !parseFiber.hasDirectText
+	buf = append(buf, '>')
+	if isVoidElement(parseLowerTag) {
+		return buf, parseFiber.child == nil && !parseFiber.hasDirectText
 	}
 	if parseFiber.hasDirectText {
 		if parseFiber.child != nil {
-			return false
+			return buf, false
 		}
-		writeSerializedEscapedString(parseBuilder, parseFiber.textContent)
+		buf = appendSerializedEscapedBytes(buf, parseFiber.textContent)
 	} else {
-		// Children may mix plain text nodes with nested hosts (e.g. a label
-		// text plus a nested element per layer of a deep tree). Text children
-		// serialize inline; the positional bind walk pairs them with the
-		// parsed text nodes. Two guards keep the zip aligned: empty text
-		// parses to NO node, and adjacent text runs merge into ONE node —
-		// either case falls back to per-node mounting.
 		wasTextChild := false
+		nextAncestors := append(parseAncestors, parseLowerTag)
 		for parseChild := parseFiber.child; parseChild != nil; parseChild = parseChild.sibling {
 			if isSerializableTextChild(parseChild) {
 				parseText := serializableTextChildValue(parseChild)
 				if parseText == "" || wasTextChild {
-					return false
+					return buf, false
 				}
-				writeSerializedEscapedString(parseBuilder, parseText)
+				buf = appendSerializedEscapedBytes(buf, parseText)
 				wasTextChild = true
 				continue
 			}
 			wasTextChild = false
-			if !serializeMountSubtreeWithin(parseChild, parseBuilder, parseHostCount,
-				append(parseAncestors, parseLowerTag)) {
-				return false
+			buf, ok = serializeMountSubtreeWithinBytes(parseChild, buf, parseHostCount, nextAncestors)
+			if !ok {
+				return buf, false
 			}
 		}
 	}
-	parseBuilder.WriteString("</")
-	parseBuilder.WriteString(parseTag)
-	parseBuilder.WriteByte('>')
-	return true
+	buf = append(buf, '<', '/')
+	buf = append(buf, parseTag...)
+	buf = append(buf, '>')
+	return buf, true
+}
+
+// appendSerializedEscapedBytes appends Go html.EscapeString-compatible output
+// directly onto buf using a 256-byte lookup table with zero per-byte switch
+// overhead on safe ASCII/UTF-8 bytes.
+func appendSerializedEscapedBytes(buf []byte, value string) []byte {
+	start := 0
+	for i := 0; i < len(value); i++ {
+		if code := htmlEscapeTable[value[i]]; code != 0 {
+			if i > start {
+				buf = append(buf, value[start:i]...)
+			}
+			buf = append(buf, htmlEscapeStrings[code]...)
+			start = i + 1
+		}
+	}
+	if start == 0 {
+		return append(buf, value...)
+	}
+	if start < len(value) {
+		return append(buf, value[start:]...)
+	}
+	return buf
 }
 
 // writeSerializedEscapedString appends Go html.EscapeString-compatible output
-// directly to the existing mount builder. The standard helper first counts
-// replacements and then builds a second string; serialized mounts can emit the
-// same five escapes in one pass and avoid that temporary entirely.
+// directly to builder using the 256-byte lookup table.
 func writeSerializedEscapedString(builder *strings.Builder, value string) {
 	start := 0
 	for i := 0; i < len(value); i++ {
-		c := value[i]
-		// Every HTML-escapable byte (& ' < > ") is <= '>'. A single unsigned
-		// comparison skips letters, digits, whitespace-free symbols, and UTF-8.
-		if c > '>' {
-			continue
+		if code := htmlEscapeTable[value[i]]; code != 0 {
+			if i > start {
+				builder.WriteString(value[start:i])
+			}
+			builder.WriteString(htmlEscapeStrings[code])
+			start = i + 1
 		}
-		var esc string
-		switch c {
-		case '&':
-			esc = "&amp;"
-		case '\'':
-			esc = "&#39;"
-		case '<':
-			esc = "&lt;"
-		case '>':
-			esc = "&gt;"
-		case '"':
-			esc = "&#34;"
-		default:
-			continue
-		}
-		if i > start {
-			builder.WriteString(value[start:i])
-		}
-		builder.WriteString(esc)
-		start = i + 1
 	}
 	if start == 0 {
 		builder.WriteString(value)
@@ -551,44 +744,367 @@ func serializableTextChildValue(parseFiber *Fiber) string {
 // visited, so bindSerializedChildLevel resolves them one level at a time.
 func (parseRt *Runtime) bindSerializedSubtreeRoot(parseFiber *Fiber, parseDom DOMNode) {
 	parseFiber.dom = parseDom
+	parseFiber.subtreeCommit = false
 	parseFiber.serializedUnbound = false
 	for parseChild := parseFiber.child; parseChild != nil; parseChild = parseChild.sibling {
-		parseChild.effectTag = effectTagNone
-		parseChild.serializedUnbound = true
-		markSerializedDescendantsUnbound(parseChild)
+		markSerializedSubtreeChildUnbound(parseChild)
+	}
+}
+
+func markSerializedSubtreeChildUnbound(parseFiber *Fiber) {
+	if parseFiber == nil {
+		return
+	}
+	parseFiber.subtreeCommit = false
+	if _, isHost := parseFiber.typeOf.(string); isHost && parseFiber.typeOf != "FRAGMENT" {
+		parseFiber.effectTag = effectTagNone
+		parseFiber.serializedUnbound = true
+		markSerializedDescendantsUnbound(parseFiber)
+		return
+	}
+	// Pass-through component/fragment wrapper: keep wrapper dom nil, clear
+	// placement tag if needed, and mark its inner host child unbound.
+	for parseChild := parseFiber.child; parseChild != nil; parseChild = parseChild.sibling {
+		markSerializedSubtreeChildUnbound(parseChild)
 	}
 }
 
 func markSerializedDescendantsUnbound(parseFiber *Fiber) {
 	for parseChild := parseFiber.child; parseChild != nil; parseChild = parseChild.sibling {
-		parseChild.effectTag = effectTagNone
-		parseChild.serializedUnbound = true
-		markSerializedDescendantsUnbound(parseChild)
+		markSerializedSubtreeChildUnbound(parseChild)
+	}
+}
+
+// unwrapBoundTarget resolves one direct child fiber (either a host/text fiber
+// or a single-child pass-through component/fragment wrapper) to its DOM-bearing
+// host fiber for serialized child-level binding.
+func unwrapBoundTarget(fiber *Fiber) *Fiber {
+	for fiber != nil {
+		if t, isHost := fiber.typeOf.(string); isHost && t != "FRAGMENT" {
+			return fiber
+		}
+		if fiber.child == nil || fiber.child.sibling != nil {
+			return nil
+		}
+		fiber = fiber.child
+	}
+	return nil
+}
+
+// syncBoundTargetFromAlternate copies an already-bound DOM handle from a
+// fiber's alternate onto the work-in-progress target so commit-time lazy
+// binding stays synchronized with deletions that bound the old parent first.
+func syncBoundTargetFromAlternate(parseFiber *Fiber) {
+	parseTarget := unwrapBoundTarget(parseFiber)
+	if parseTarget != nil && parseTarget.serializedUnbound &&
+		parseTarget.alternate != nil && !IsDOMNodeNull(parseTarget.alternate.dom) {
+		parseTarget.dom = parseTarget.alternate.dom
+		parseTarget.serializedUnbound = false
+	}
+}
+
+// ensureCommittedFiberDOMBound ensures one committed (old-tree) host fiber and
+// any unbound host ancestors above it have live DOM handles before deletions or
+// child-order repairs touch its children.
+func (parseRt *Runtime) ensureCommittedFiberDOMBound(parseFiber *Fiber) {
+	if parseRt == nil || parseFiber == nil {
+		return
+	}
+	if !IsDOMNodeNull(parseFiber.dom) && !parseFiber.serializedUnbound {
+		return
+	}
+	var chainBuf [32]*Fiber
+	chain := chainBuf[:0]
+	parseCur := parseFiber
+	for parseCur != nil {
+		if !IsDOMNodeNull(parseCur.dom) && !parseCur.serializedUnbound {
+			break
+		}
+		if parseTag, isHost := parseCur.typeOf.(string); isHost && parseTag != "FRAGMENT" && parseCur.serializedUnbound {
+			chain = append(chain, parseCur)
+		}
+		parseCur = parseCur.parent
+	}
+	if parseCur == nil || IsDOMNodeNull(parseCur.dom) {
+		return
+	}
+	parseRt.bindSerializedChildLevel(parseCur)
+	for i := len(chain) - 1; i >= 0; i-- {
+		parseAncestor := chain[i]
+		if !IsDOMNodeNull(parseAncestor.dom) {
+			parseRt.bindSerializedChildLevel(parseAncestor)
+		}
+	}
+}
+
+// hasAnyUnboundDirectChild reports whether parseParent has at least one direct
+// child (or single-child wrapper target) still marked serializedUnbound.
+func hasAnyUnboundDirectChild(parseParent *Fiber) bool {
+	if parseParent == nil {
+		return false
+	}
+	for parseChild := parseParent.child; parseChild != nil; parseChild = parseChild.sibling {
+		if parseTarget := unwrapBoundTarget(parseChild); parseTarget != nil && parseTarget.serializedUnbound {
+			return true
+		}
+	}
+	return false
+}
+
+// commitDeletionsBatch processes parseRt.deletions in commitRoot. Contiguous
+// trailing runs of unbound serialized siblings remove directly in JS via
+// RemoveTrailingChildren with zero per-node binding or handle allocation; any
+// remaining deletions bind their old host parent level first so every deleted
+// node and surviving sibling gets its handle while the old DOM order is intact.
+func (parseRt *Runtime) commitDeletionsBatch() {
+	parseCount := len(parseRt.deletions)
+	if parseCount == 0 {
+		return
+	}
+	parseTailAdapter, hasTailAdapter := parseRt.domAdapter.(tailRemoveDOMAdapter)
+	parseHandled := false
+	for i := 0; i < parseCount; {
+		parseFirst := parseRt.deletions[i]
+		if parseFirst == nil {
+			i++
+			continue
+		}
+		if hasTailAdapter && parseFirst.parent != nil {
+			parseOldParent := parseFirst.parent
+			parseParentTag, isHostParent := parseOldParent.typeOf.(string)
+			if isHostParent && parseParentTag != "FRAGMENT" &&
+				(!IsDOMNodeNull(parseOldParent.dom) || parseOldParent.serializedUnbound) {
+				parseFirstTarget := unwrapBoundTarget(parseFirst)
+				if parseFirstTarget != nil && parseFirstTarget.serializedUnbound {
+					// Measure maximal contiguous sibling run under parseOldParent.
+					j := i
+					for j+1 < parseCount {
+						parseNext := parseRt.deletions[j+1]
+						if parseNext == nil || parseNext.parent != parseOldParent || parseRt.deletions[j].sibling != parseNext {
+							break
+						}
+						parseNextTarget := unwrapBoundTarget(parseNext)
+						if parseNextTarget == nil || !parseNextTarget.serializedUnbound {
+							break
+						}
+						j++
+					}
+					// Valid tail removal iff the contiguous run reaches the tail of parseOldParent.child.
+					if parseRt.deletions[j].sibling == nil {
+						parseRt.ensureCommittedFiberDOMBound(parseOldParent)
+						if !IsDOMNodeNull(parseOldParent.dom) {
+							parseRemoveCount := j - i + 1
+							if parseFirst == parseOldParent.child {
+								parseRemoveCount = -1 // full clear via parent.textContent = ""
+							}
+							for k := i; k <= j; k++ {
+								parseDel := parseRt.deletions[k]
+								parseRt.runCleanups(parseDel)
+								parseRt.teardownDeletedSubtree(parseDel)
+							}
+							if parseTailAdapter.RemoveTrailingChildren(parseOldParent.dom, parseRemoveCount) {
+								for k := i; k <= j; k++ {
+									parseRt.releaseDeletedSubtree(parseRt.deletions[k])
+									parseRt.deletions[k] = nil
+								}
+								parseHandled = true
+								i = j + 1
+								continue
+							}
+						}
+					}
+				}
+			}
+		}
+		i++
+	}
+	// Pre-bind any remaining deletion whose parent still has unbound serialized
+	// children, while all non-tail children are still in their old DOM order.
+	for _, parseFiber := range parseRt.deletions {
+		if parseFiber == nil {
+			continue
+		}
+		parseHostParent := parseFiber.parent
+		for parseHostParent != nil {
+			if parseTag, isHost := parseHostParent.typeOf.(string); isHost && parseTag != "FRAGMENT" {
+				break
+			}
+			parseHostParent = parseHostParent.parent
+		}
+		if parseHostParent != nil && (parseHostParent.serializedUnbound || hasAnyUnboundDirectChild(parseHostParent)) {
+			parseRt.ensureCommittedFiberDOMBound(parseHostParent)
+			parseRt.bindSerializedChildLevel(parseHostParent)
+		}
+	}
+	for _, parseFiber := range parseRt.deletions {
+		if parseFiber == nil {
+			continue
+		}
+		parseRt.commitWork(parseFiber, nil)
+	}
+	_ = parseHandled
+}
+
+// bindNeededSerializedChildren resolves only the direct unbound children of
+// parseWipParent that will actually be touched during this commit (updated,
+// descended into, or reordered), leaving untouched rows and pure trailing
+// appends unbound with zero bridge calls.
+func (parseRt *Runtime) bindNeededSerializedChildren(parseWipParent *Fiber) {
+	if parseRt == nil || parseWipParent == nil || parseWipParent.alternate == nil ||
+		parseWipParent.child == nil || IsDOMNodeNull(parseWipParent.dom) {
+		return
+	}
+	if parseWipParent.needsChildOrder {
+		// Reorders and mid-list insertions require every existing child's DOM
+		// handle in the OLD committed order before applyCommittedChildOrder.
+		if hasAnyUnboundDirectChild(parseWipParent.alternate) {
+			parseRt.bindSerializedChildLevel(parseWipParent.alternate)
+		}
+		for parseChild := parseWipParent.child; parseChild != nil; parseChild = parseChild.sibling {
+			syncBoundTargetFromAlternate(parseChild)
+		}
+		return
+	}
+
+	firstNeed := -1
+	lastNeed := -1
+	domIdx := 0
+	canUseRangeIndex := true
+	for parseChild := parseWipParent.child; parseChild != nil; parseChild = parseChild.sibling {
+		if parseChild.effectTag == effectTagPlacement {
+			continue
+		}
+		parseTarget := unwrapBoundTarget(parseChild)
+		if parseTarget == nil {
+			canUseRangeIndex = false
+			domIdx++
+			continue
+		}
+		if parseTarget.serializedUnbound {
+			if parseTarget.alternate != nil && !IsDOMNodeNull(parseTarget.alternate.dom) {
+				parseTarget.dom = parseTarget.alternate.dom
+				parseTarget.serializedUnbound = false
+			} else if parseChild.effectTag != effectTagNone || parseChild.subtreeCommit ||
+				parseChild.needsChildOrder || parseChild.portalUnresolved ||
+				(parseTarget != parseChild && (parseTarget.effectTag != effectTagNone ||
+					parseTarget.subtreeCommit || parseTarget.needsChildOrder || parseTarget.portalUnresolved)) {
+				if firstNeed < 0 {
+					firstNeed = domIdx
+				}
+				lastNeed = domIdx
+			}
+		}
+		domIdx++
+	}
+	if firstNeed < 0 {
+		return
+	}
+	if !canUseRangeIndex {
+		parseRt.bindSerializedChildLevel(parseWipParent.alternate)
+		for parseChild := parseWipParent.child; parseChild != nil; parseChild = parseChild.sibling {
+			syncBoundTargetFromAlternate(parseChild)
+		}
+		return
+	}
+	if parseBatchBinder, parseOk := parseRt.domAdapter.(serializedChildBindDOMAdapter); parseOk {
+		parseCount := lastNeed - firstNeed + 1
+		parseBoundNodes := parseBatchBinder.BindSerializedChildren(parseWipParent.dom, firstNeed, parseCount)
+		if len(parseBoundNodes) > 0 {
+			parseIdx := 0
+			parseBoundIdx := 0
+			for parseChild := parseWipParent.child; parseChild != nil && parseBoundIdx < len(parseBoundNodes); parseChild = parseChild.sibling {
+				if parseChild.effectTag == effectTagPlacement {
+					continue
+				}
+				if parseIdx >= firstNeed {
+					parseTarget := unwrapBoundTarget(parseChild)
+					if parseTarget != nil && parseTarget.serializedUnbound {
+						parseTarget.dom = parseBoundNodes[parseBoundIdx]
+						parseTarget.serializedUnbound = false
+						if parseTarget.alternate != nil {
+							parseTarget.alternate.dom = parseBoundNodes[parseBoundIdx]
+							parseTarget.alternate.serializedUnbound = false
+						}
+					}
+					parseBoundIdx++
+				}
+				parseIdx++
+			}
+			return
+		}
+	}
+	// Fallback for adapters without BindSerializedChildren (e.g. mockdom).
+	parseDomChild := parseRt.domAdapter.GetFirstChild(parseWipParent.dom)
+	for parseChild := parseWipParent.child; parseChild != nil && !IsDOMNodeNull(parseDomChild); parseChild = parseChild.sibling {
+		if parseChild.effectTag == effectTagPlacement {
+			continue
+		}
+		parseTarget := unwrapBoundTarget(parseChild)
+		if parseTarget != nil && parseTarget.serializedUnbound {
+			parseTarget.dom = parseDomChild
+			parseTarget.serializedUnbound = false
+			if parseTarget.alternate != nil {
+				parseTarget.alternate.dom = parseDomChild
+				parseTarget.alternate.serializedUnbound = false
+			}
+		}
+		parseDomChild = parseRt.domAdapter.GetNextSibling(parseDomChild)
 	}
 }
 
 // bindSerializedChildLevel resolves one already-parsed direct child list while
 // its committed sibling order is still authoritative. It intentionally does
-// not descend; untouched subtrees retain the mount-time bridge savings.
+// not descend; untouched subtrees retain the mount-time bridge savings. When
+// the adapter supports BindSerializedChildren, all unbound children from the
+// first unbound index onward bind in a single bridge call.
 func (parseRt *Runtime) bindSerializedChildLevel(parseParent *Fiber) {
-	if parseRt == nil || parseParent == nil || parseParent.child == nil {
+	if parseRt == nil || parseParent == nil || parseParent.child == nil || IsDOMNodeNull(parseParent.dom) {
 		return
 	}
-	parseNeedsBinding := false
+	firstUnboundIdx := -1
+	totalChildren := 0
+	canUseIndex := true
 	for parseChild := parseParent.child; parseChild != nil; parseChild = parseChild.sibling {
-		if parseChild.serializedUnbound {
-			parseNeedsBinding = true
-			break
+		parseTarget := unwrapBoundTarget(parseChild)
+		if parseTarget == nil {
+			canUseIndex = false
 		}
+		if parseTarget != nil && parseTarget.serializedUnbound && firstUnboundIdx < 0 {
+			firstUnboundIdx = totalChildren
+		}
+		totalChildren++
 	}
-	if !parseNeedsBinding || IsDOMNodeNull(parseParent.dom) {
+	if firstUnboundIdx < 0 {
 		return
+	}
+	if canUseIndex {
+		if parseBatchBinder, parseOk := parseRt.domAdapter.(serializedChildBindDOMAdapter); parseOk {
+			parseCount := totalChildren - firstUnboundIdx
+			parseBoundNodes := parseBatchBinder.BindSerializedChildren(parseParent.dom, firstUnboundIdx, parseCount)
+			if len(parseBoundNodes) > 0 {
+				parseIdx := 0
+				parseBoundIdx := 0
+				for parseChild := parseParent.child; parseChild != nil && parseBoundIdx < len(parseBoundNodes); parseChild = parseChild.sibling {
+					if parseIdx >= firstUnboundIdx {
+						parseTarget := unwrapBoundTarget(parseChild)
+						if parseTarget != nil && parseTarget.serializedUnbound {
+							parseTarget.dom = parseBoundNodes[parseBoundIdx]
+							parseTarget.serializedUnbound = false
+						}
+						parseBoundIdx++
+					}
+					parseIdx++
+				}
+				return
+			}
+		}
 	}
 	parseDomChild := parseRt.domAdapter.GetFirstChild(parseParent.dom)
 	for parseChild := parseParent.child; parseChild != nil && !IsDOMNodeNull(parseDomChild); parseChild = parseChild.sibling {
-		if parseChild.serializedUnbound {
-			parseChild.dom = parseDomChild
-			parseChild.serializedUnbound = false
+		parseTarget := unwrapBoundTarget(parseChild)
+		if parseTarget != nil && parseTarget.serializedUnbound {
+			parseTarget.dom = parseDomChild
+			parseTarget.serializedUnbound = false
 		}
 		parseDomChild = parseRt.domAdapter.GetNextSibling(parseDomChild)
 	}

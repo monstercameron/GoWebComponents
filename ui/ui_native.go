@@ -478,6 +478,15 @@ func (parseS State[T]) Update(parseFn func(T) T) {
 	}
 }
 
+// Select projects a derived value from the current state value.
+func (s State[T]) Select[U any](project func(T) U) U {
+	if project == nil {
+		var zero U
+		return zero
+	}
+	return project(s.Get())
+}
+
 // UseRef creates a stable mutable reference across renders.
 func UseRef[T any](parseInitialValue T) Ref[T] {
 	return Ref[T]{current: &parseInitialValue}
@@ -781,8 +790,8 @@ func renderComponent(parseComponent any, parseRawProps map[string]any) *runtime.
 		return nil
 	}
 
-	parseElement, _ := parseResults[0].Interface().(*runtime.Element)
-	return parseElement
+	element, _ := reflect.TypeAssert[*runtime.Element](parseResults[0])
+	return element
 }
 
 // getComponentMeta is a core package helper.

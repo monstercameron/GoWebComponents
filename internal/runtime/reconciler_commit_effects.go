@@ -19,6 +19,20 @@ func (parseRt *Runtime) runCleanups(parseFiber *Fiber) {
 // runFiberCleanups runs the cleanups and releases the event-handler wrappers
 // for a single fiber, without traversing children or siblings.
 func (parseRt *Runtime) runFiberCleanups(parseFiber *Fiber) {
+	if parseFiber == nil || (parseFiber.hooks == nil && parseFiber.cold == nil) {
+		return
+	}
+	var parsePrevCommitFiber *Fiber
+	var parsePrevCommitPhase PanicPhase
+	if parseRt != nil {
+		parsePrevCommitFiber = parseRt.activeCommitFiber
+		parsePrevCommitPhase = parseRt.activeCommitPhase
+		parseRt.activeCommitFiber = parseFiber
+		parseRt.activeCommitPhase = PanicPhaseCleanup
+		if parseFiber.cold != nil {
+			parseRt.stopAsyncBoundaryWatch(parseFiber)
+		}
+	}
 
 	// Run this fiber's cleanups
 	if parseFiber.hooks != nil {
@@ -55,6 +69,10 @@ func (parseRt *Runtime) runFiberCleanups(parseFiber *Fiber) {
 			releaseFuncHandlerWrapper(parseFiber.hooks.funcs[parseIdx].wrapper)
 			parseFiber.hooks.funcs[parseIdx] = funcHandlerValue{}
 		}
+	}
+	if parseRt != nil {
+		parseRt.activeCommitFiber = parsePrevCommitFiber
+		parseRt.activeCommitPhase = parsePrevCommitPhase
 	}
 }
 
@@ -214,6 +232,7 @@ func (parseRt *Runtime) drainPassiveEffects(parseRoot *Fiber, isTrackedDrain boo
 	}
 	parseRt.tracksPendingEffects = false
 	parseRt.pendingEffectOverflow = false
+	parseRt.resetCleanBoundaryRecoveryCounts()
 }
 
 // effectTier selects which queued effects a drain pass runs (v5 P1.1).
@@ -283,6 +302,16 @@ func (parseRt *Runtime) runFiberEffectsTier(parseFiber *Fiber, parseTier effectT
 	if len(parseEffects) == 0 {
 		return
 	}
+	if parseRt != nil {
+		parsePrevCommitFiber := parseRt.activeCommitFiber
+		parsePrevCommitPhase := parseRt.activeCommitPhase
+		parseRt.activeCommitFiber = parseFiber
+		parseRt.activeCommitPhase = PanicPhaseEffect
+		defer func() {
+			parseRt.activeCommitFiber = parsePrevCommitFiber
+			parseRt.activeCommitPhase = parsePrevCommitPhase
+		}()
+	}
 	// Only reset the accumulator on a pass that starts the fiber's work, so a
 	// split layout+passive commit reports their sum rather than the last tier.
 	if parseTier != effectTierPassive {
@@ -305,18 +334,10 @@ func (parseRt *Runtime) runFiberEffectsTier(parseFiber *Fiber, parseTier effectT
 
 	switch parseTier {
 	case effectTierLayout:
-		for parseI := range parseEffects {
-			if parseEffects[parseI].Layout {
-				parseRt.runOneEffect(parseFiber, &parseEffects[parseI])
-			}
-		}
+		parseRt.runFiberEffectsFiltered(parseFiber, parseEffects, true, true)
 		return
 	case effectTierPassive:
-		for parseI := range parseEffects {
-			if !parseEffects[parseI].Layout {
-				parseRt.runOneEffect(parseFiber, &parseEffects[parseI])
-			}
-		}
+		parseRt.runFiberEffectsFiltered(parseFiber, parseEffects, true, false)
 		return
 	}
 
@@ -329,23 +350,81 @@ func (parseRt *Runtime) runFiberEffectsTier(parseFiber *Fiber, parseTier effectT
 	}
 
 	if !parseHasLayout {
-		for parseI := range parseEffects {
-			parseRt.runOneEffect(parseFiber, &parseEffects[parseI])
-		}
+		parseRt.runFiberEffectsFiltered(parseFiber, parseEffects, false, false)
 		return
 	}
 
 	// Two passes: layout effects first, then passive effects.
-	for parseI := range parseEffects {
-		if parseEffects[parseI].Layout {
-			parseRt.runOneEffect(parseFiber, &parseEffects[parseI])
+	parseRt.runFiberEffectsFiltered(parseFiber, parseEffects, true, true)
+	parseRt.runFiberEffectsFiltered(parseFiber, parseEffects, true, false)
+}
+
+// runFiberEffectsFiltered executes all matching effects on parseFiber inside a
+// single defer/recover frame instead of pushing one defer frame per effect. If
+// an effect panics and is recovered by an error boundary, execution resumes at
+// the next effect index with identical containment semantics.
+func (parseRt *Runtime) runFiberEffectsFiltered(parseFiber *Fiber, parseEffects []Effect, parseFilterLayout bool, parseWantLayout bool) {
+	for parseNextIdx := 0; parseNextIdx < len(parseEffects); {
+		parseNextIdx = parseRt.runFiberEffectsChunk(parseFiber, parseEffects, parseNextIdx, parseFilterLayout, parseWantLayout)
+	}
+}
+
+func (parseRt *Runtime) runFiberEffectsChunk(parseFiber *Fiber, parseEffects []Effect, parseStartIdx int, parseFilterLayout bool, parseWantLayout bool) (parseResumeIdx int) {
+	parseCurrentIdx := parseStartIdx
+	defer func() {
+		if parseRecovered := recover(); parseRecovered != nil {
+			var isHandled bool
+			if panicPhaseMayRecoverWithBoundary(PanicPhaseEffect) {
+				_, isHandled = parseRt.recoverBoundaryError(parseFiber, parseRecovered, boundaryPhaseEffect)
+			}
+			if !isHandled {
+				panic(markUnhandledPanic(parseFiber, boundaryPhaseEffect, parseRecovered))
+			}
+			parseResumeIdx = parseCurrentIdx + 1
+		}
+	}()
+	parseHooks := parseFiber.hooks
+	parseStrictEnabled := parseRt != nil && parseRt.strictMode.Enabled
+	for ; parseCurrentIdx < len(parseEffects); parseCurrentIdx++ {
+		parseEffect := &parseEffects[parseCurrentIdx]
+		if parseFilterLayout && parseEffect.Layout != parseWantLayout {
+			continue
+		}
+		if parseHooks != nil && parseEffect.CleanupIndex >= 0 &&
+			parseEffect.CleanupIndex < len(parseHooks.cleanups) &&
+			parseHooks.cleanups[parseEffect.CleanupIndex] != nil {
+			parseRt.runOutgoingCleanup(parseFiber, parseEffect.CleanupIndex)
+			if parseRt != nil {
+				parseRt.activeCommitFiber = parseFiber
+				parseRt.activeCommitPhase = PanicPhaseEffect
+			}
+		}
+		if runtimeHotPathProfilingEnabled {
+			parseStart := commitTimingStart()
+			parseCleanup := parseEffect.Fn()
+			parseDurationNs := commitTimingSinceNs(parseStart)
+			parseFiber.addEffectDurationNs(parseDurationNs)
+			parseRt.profiling.effectExecutions++
+			parseRt.profiling.lastEffectDurationNs = parseDurationNs
+			parseRt.profiling.totalEffectDurationNs += parseDurationNs
+			recordSlowOperationDiagnostic("effect", parseFiber, parseDurationNs)
+			if parseCleanup != nil && parseHooks != nil && parseEffect.CleanupIndex >= 0 && parseEffect.CleanupIndex < len(parseHooks.cleanups) {
+				parseHooks.cleanups[parseEffect.CleanupIndex] = parseCleanup
+			}
+			if parseStrictEnabled {
+				parseRt.checkStrictEffectCleanupSymmetry(parseFiber, parseEffect.CleanupIndex, parseCleanup != nil)
+			}
+		} else {
+			parseCleanup := parseEffect.Fn()
+			if parseCleanup != nil && parseHooks != nil && parseEffect.CleanupIndex >= 0 && parseEffect.CleanupIndex < len(parseHooks.cleanups) {
+				parseHooks.cleanups[parseEffect.CleanupIndex] = parseCleanup
+			}
+			if parseStrictEnabled {
+				parseRt.checkStrictEffectCleanupSymmetry(parseFiber, parseEffect.CleanupIndex, parseCleanup != nil)
+			}
 		}
 	}
-	for parseI := range parseEffects {
-		if !parseEffects[parseI].Layout {
-			parseRt.runOneEffect(parseFiber, &parseEffects[parseI])
-		}
-	}
+	return len(parseEffects)
 }
 
 // runOneEffect runs a single effect with effect-boundary panic containment and
@@ -359,37 +438,56 @@ func (parseRt *Runtime) runOneEffect(parseFiber *Fiber, parseEffect *Effect) {
 	// queued to replace it. Running it at commit also gives the ordering
 	// callers expect: cleanup immediately precedes the setup that supersedes it,
 	// with the committed DOM already in place.
-	parseRt.runOutgoingCleanup(parseFiber, parseEffect.CleanupIndex)
+	if parseFiber != nil && parseFiber.hooks != nil && parseEffect.CleanupIndex >= 0 &&
+		parseEffect.CleanupIndex < len(parseFiber.hooks.cleanups) &&
+		parseFiber.hooks.cleanups[parseEffect.CleanupIndex] != nil {
+		parseRt.runOutgoingCleanup(parseFiber, parseEffect.CleanupIndex)
+	}
+
+	var parsePrevCommitFiber *Fiber
+	var parsePrevCommitPhase PanicPhase
+	if parseRt != nil {
+		parsePrevCommitFiber = parseRt.activeCommitFiber
+		parsePrevCommitPhase = parseRt.activeCommitPhase
+		parseRt.activeCommitFiber = parseFiber
+		parseRt.activeCommitPhase = PanicPhaseEffect
+	}
 
 	parseStart := commitTimingStart()
-	parseCleanup := func() func() {
-		var parseCleanupFn func()
-		var isHandled bool
-		func() {
-			defer func() {
-				if parseRecovered := recover(); parseRecovered != nil {
-					if panicPhaseMayRecoverWithBoundary(PanicPhaseEffect) {
-						_, isHandled = parseRt.recoverBoundaryError(parseFiber, parseRecovered, boundaryPhaseEffect)
-					}
-					if !isHandled {
-						panic(markUnhandledPanic(parseFiber, boundaryPhaseEffect, parseRecovered))
-					}
-				}
-			}()
-			parseCleanupFn = parseEffect.Fn()
-		}()
-		return parseCleanupFn
-	}()
+	parseCleanup := parseRt.callEffectFnContained(parseFiber, parseEffect.Fn)
 	parseDurationNs := commitTimingSinceNs(parseStart)
-	parseFiber.addEffectDurationNs(parseDurationNs)
-	parseRt.profiling.effectExecutions++
-	parseRt.profiling.lastEffectDurationNs = parseDurationNs
-	parseRt.profiling.totalEffectDurationNs += parseDurationNs
-	recordSlowOperationDiagnostic("effect", parseFiber, parseDurationNs)
+	if parseRt != nil {
+		parseRt.activeCommitFiber = parsePrevCommitFiber
+		parseRt.activeCommitPhase = parsePrevCommitPhase
+	}
+	if runtimeHotPathProfilingEnabled {
+		parseFiber.addEffectDurationNs(parseDurationNs)
+		parseRt.profiling.effectExecutions++
+		parseRt.profiling.lastEffectDurationNs = parseDurationNs
+		parseRt.profiling.totalEffectDurationNs += parseDurationNs
+		recordSlowOperationDiagnostic("effect", parseFiber, parseDurationNs)
+	}
 	if parseCleanup != nil {
 		parseFiber.hooks.cleanups[parseEffect.CleanupIndex] = parseCleanup
 	}
 	parseRt.checkStrictEffectCleanupSymmetry(parseFiber, parseEffect.CleanupIndex, parseCleanup != nil)
+}
+
+// callEffectFnContained invokes one effect body with a single open-coded
+// recovery frame, avoiding per-effect nested closure allocations.
+func (parseRt *Runtime) callEffectFnContained(parseFiber *Fiber, parseFn func() func()) (parseCleanupFn func()) {
+	defer func() {
+		if parseRecovered := recover(); parseRecovered != nil {
+			var isHandled bool
+			if panicPhaseMayRecoverWithBoundary(PanicPhaseEffect) {
+				_, isHandled = parseRt.recoverBoundaryError(parseFiber, parseRecovered, boundaryPhaseEffect)
+			}
+			if !isHandled {
+				panic(markUnhandledPanic(parseFiber, boundaryPhaseEffect, parseRecovered))
+			}
+		}
+	}()
+	return parseFn()
 }
 
 // runOutgoingCleanup runs the cleanup left by the previous instance of one
@@ -411,6 +509,17 @@ func (parseRt *Runtime) runOutgoingCleanup(parseFiber *Fiber, parseCleanupIndex 
 		return
 	}
 	parseFiber.hooks.cleanups[parseCleanupIndex] = nil
+
+	if parseRt != nil {
+		parsePrevCommitFiber := parseRt.activeCommitFiber
+		parsePrevCommitPhase := parseRt.activeCommitPhase
+		parseRt.activeCommitFiber = parseFiber
+		parseRt.activeCommitPhase = PanicPhaseCleanup
+		defer func() {
+			parseRt.activeCommitFiber = parsePrevCommitFiber
+			parseRt.activeCommitPhase = parsePrevCommitPhase
+		}()
+	}
 
 	parseStart := commitTimingStart()
 	parseRt.callOutgoingCleanupContained(parseFiber, parseCleanup)

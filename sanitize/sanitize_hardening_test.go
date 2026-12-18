@@ -90,7 +90,6 @@ func TestSanitizeURLVectors(parseT *testing.T) {
 		{"style breakout", `<style><a id="</style><img src=x onerror=alert(1)>"></style>`},
 	}
 	for _, parseCase := range parseCases {
-		parseCase := parseCase
 		parseT.Run(parseCase.parseName, func(parseT *testing.T) {
 			parseOut := strings.ToLower(parsePolicy.Sanitize(parseCase.parseInput))
 			for _, parseBad := range []string{"javascript:", "<script", "onerror", "data:text", "<img src=x"} {

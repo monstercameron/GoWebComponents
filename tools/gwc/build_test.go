@@ -57,6 +57,7 @@ func TestResolveBuildProfileAliases(parseT *testing.T) {
 		{input: "ci", wantName: "ci", wantToolchain: "go", wantTarget: "js/wasm", trimpath: true, wantFlags: "-s -w", wantTags: "production"},
 		{input: "bench", wantName: "benchmark", wantToolchain: "go", wantTarget: "js/wasm", trimpath: true, wantFlags: "-s -w", wantTags: "production"},
 		{input: "prod", wantName: "release", wantToolchain: "go", wantTarget: "js/wasm", trimpath: true, wantFlags: "-s -w", wantTags: "production"},
+		{input: "slim", wantName: "slim", wantToolchain: "go", wantTarget: "js/wasm", trimpath: true, wantFlags: "-s -w", wantTags: "production,gwc_nocbor,gwc_norawhtml"},
 		{input: "tiny", wantName: "tinygo", wantToolchain: "tinygo", wantTarget: "wasm", trimpath: false, wantFlags: "", wantOpt: "z", wantTags: "production"},
 	}
 	for _, parseTest := range parseTests {

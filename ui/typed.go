@@ -2,6 +2,7 @@ package ui
 
 import (
 	"reflect"
+	"unsafe"
 
 	"github.com/monstercameron/GoWebComponents/v8/internal/runtime"
 )
@@ -33,31 +34,58 @@ import (
 // but it re-does the registration work Typed exists to do once, and the
 // no-reflection renderer stops being shared.
 func Typed[P any](parseComponent func(P) Node) func(P) Node {
-	parseHandle := getComponentHandle(parseComponent)
-	parseHandle.SetImplementationRenderer(parseComponent, func(parseImplementation any, parseRawProps map[string]any) *runtime.Element {
-		parseTypedImplementation, parseOk := parseImplementation.(func(P) Node)
-		if !parseOk {
+	handle := getComponentHandleWithRenderer(parseComponent, buildTypedMapRenderer[P])
+	configureTypedComponentHandle(handle, parseComponent)
+	return func(props P) Node {
+		return runtime.CreateTypedComponentElement(handle, props)
+	}
+}
+
+// CreateElementTyped resolves and caches a typed component handle and creates a
+// component element without wrapping props in a map or invoking reflection.
+func CreateElementTyped[P any](component func(P) Node, props P) Node {
+	if component == nil {
+		return nil
+	}
+	handle := getComponentHandleWithRenderer(component, buildTypedMapRenderer[P])
+	if _, configured := handle.EqualTypedProps(nil, nil); !configured {
+		configureTypedComponentHandle(handle, component)
+	}
+	return runtime.CreateTypedComponentElement(handle, props)
+}
+
+func configureTypedComponentHandle[P any](handle *runtime.ComponentType, component func(P) Node) {
+	// Set the renderers before the props comparer so concurrent callers observing
+	// EqualTypedProps as configured always see both renderers initialized.
+	handle.SetImplementationRenderer(component, buildTypedMapRenderer[P]())
+	handle.SetImplementationTypedRenderer(component, buildTypedPropsRenderer[P]())
+	handle.SetTypedPropsEqual(buildTypedPropsEqual[P]())
+}
+
+func buildTypedMapRenderer[P any]() func(any, map[string]any) *runtime.Element {
+	return func(implementation any, rawProps map[string]any) *runtime.Element {
+		typedImpl, ok := implementation.(func(P) Node)
+		if !ok {
 			// Hot reload swapped in a different implementation shape; fall
 			// back to the generic renderer rather than dropping the render.
-			return renderComponent(parseImplementation, parseRawProps)
+			return renderComponent(implementation, rawProps)
 		}
-		var parseProps P
-		if parseProvided, parseOk2 := parseRawProps[propsKey].(P); parseOk2 {
-			parseProps = parseProvided
+		var props P
+		if provided, ok := rawProps[propsKey].(P); ok {
+			props = provided
 		}
-		return parseTypedImplementation(parseProps)
-	})
-	parseHandle.SetImplementationTypedRenderer(parseComponent, func(parseImplementation any, parseRawProps any) *runtime.Element {
-		parseTypedImplementation, parseOk := parseImplementation.(func(P) Node)
-		if !parseOk {
-			return renderComponent(parseImplementation, map[string]any{propsKey: parseRawProps})
+		return typedImpl(props)
+	}
+}
+
+func buildTypedPropsRenderer[P any]() func(any, any) *runtime.Element {
+	return func(implementation any, rawProps any) *runtime.Element {
+		typedImpl, ok := implementation.(func(P) Node)
+		if !ok {
+			return renderComponent(implementation, map[string]any{propsKey: rawProps})
 		}
-		parseProps, _ := parseRawProps.(P)
-		return parseTypedImplementation(parseProps)
-	})
-	parseHandle.SetTypedPropsEqual(buildTypedPropsEqual[P]())
-	return func(parseProps P) Node {
-		return runtime.CreateTypedComponentElement(parseHandle, parseProps)
+		props, _ := rawProps.(P)
+		return typedImpl(props)
 	}
 }
 
@@ -68,27 +96,256 @@ func Typed[P any](parseComponent func(P) Node) func(P) Node {
 // A false result merely rerenders; a true result always means the observable
 // typed payload is unchanged under the framework's shallow dependency model.
 func buildTypedPropsEqual[P any]() func(any, any) bool {
-	parseType := reflect.TypeFor[P]()
-	parseComparableKind := classifyTypedPropsComparability(parseType)
-	return func(parseLeft, parseRight any) bool {
-		parseLeftTyped, parseLeftOK := parseLeft.(P)
-		parseRightTyped, parseRightOK := parseRight.(P)
-		if !parseLeftOK || !parseRightOK {
+	propsType := reflect.TypeFor[P]()
+	comparableKind := classifyTypedPropsComparability(propsType)
+	if comparableKind == typedPropsAlwaysComparable {
+		return func(left, right any) bool {
+			if _, leftOK := left.(P); !leftOK {
+				return false
+			}
+			if _, rightOK := right.(P); !rightOK {
+				return false
+			}
+			return left == right
+		}
+	}
+	if comparableKind == typedPropsNeverComparable && propsType != nil && propsType.Kind() == reflect.Struct {
+		if fieldPlan, ok := compileTypedStructEq(propsType); ok {
+			// Structs larger than a pointer are never direct-iface in Go, so
+			// the interface data word points directly to the value without
+			// copying or heap-escaping left/right.
+			if propsType.Size() > unsafe.Sizeof(uintptr(0)) {
+				return func(left, right any) bool {
+					if _, leftOK := left.(P); !leftOK {
+						return false
+					}
+					if _, rightOK := right.(P); !rightOK {
+						return false
+					}
+					lh := (*[2]unsafe.Pointer)(unsafe.Pointer(&left))
+					rh := (*[2]unsafe.Pointer)(unsafe.Pointer(&right))
+					if lh[1] == rh[1] {
+						return true
+					}
+					return compareCompiledStructFields(fieldPlan, lh[1], rh[1])
+				}
+			}
+			return func(left, right any) bool {
+				leftTyped, leftOK := left.(P)
+				rightTyped, rightOK := right.(P)
+				if !leftOK || !rightOK {
+					return false
+				}
+				return compareCompiledStructFields(fieldPlan, unsafe.Pointer(&leftTyped), unsafe.Pointer(&rightTyped))
+			}
+		}
+	}
+	return func(left, right any) bool {
+		leftTyped, leftOK := left.(P)
+		rightTyped, rightOK := right.(P)
+		if !leftOK || !rightOK {
 			return false
 		}
-		parseLeftValue := reflect.ValueOf(parseLeftTyped)
-		parseRightValue := reflect.ValueOf(parseRightTyped)
-		if parseType == nil {
-			return !parseLeftValue.IsValid() && !parseRightValue.IsValid()
+		leftValue := reflect.ValueOf(leftTyped)
+		rightValue := reflect.ValueOf(rightTyped)
+		if comparableKind == typedPropsDynamicComparability && leftValue.Comparable() && rightValue.Comparable() {
+			return left == right
 		}
-		if parseComparableKind == typedPropsAlwaysComparable {
-			return parseLeft == parseRight
-		}
-		if parseComparableKind == typedPropsDynamicComparability && parseLeftValue.Comparable() && parseRightValue.Comparable() {
-			return parseLeft == parseRight
-		}
-		return shallowTypedPropsEqualValue(parseLeftValue, parseRightValue)
+		return shallowTypedPropsEqualValue(leftValue, rightValue)
 	}
+}
+
+type typedFieldEqKind uint8
+
+const (
+	typedFieldString typedFieldEqKind = iota
+	typedFieldBool
+	typedFieldInt
+	typedFieldInt8
+	typedFieldInt16
+	typedFieldInt32
+	typedFieldInt64
+	typedFieldUint
+	typedFieldUint8
+	typedFieldUint16
+	typedFieldUint32
+	typedFieldUint64
+	typedFieldUintptr
+	typedFieldFloat32
+	typedFieldFloat64
+	typedFieldComplex64
+	typedFieldComplex128
+	typedFieldSlice
+	typedFieldPtrLike
+	typedFieldFunc
+)
+
+type typedFieldEq struct {
+	offset uintptr
+	kind   typedFieldEqKind
+}
+
+type rawSliceHeader struct {
+	data unsafe.Pointer
+	len  int
+	cap  int
+}
+
+func compileTypedStructEq(t reflect.Type) ([]typedFieldEq, bool) {
+	var plan []typedFieldEq
+	if !appendCompiledStructFields(&plan, t, 0) {
+		return nil, false
+	}
+	return plan, true
+}
+
+func appendCompiledStructFields(plan *[]typedFieldEq, t reflect.Type, baseOffset uintptr) bool {
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		off := baseOffset + f.Offset
+		switch f.Type.Kind() {
+		case reflect.Struct:
+			if !appendCompiledStructFields(plan, f.Type, off) {
+				return false
+			}
+		case reflect.String:
+			*plan = append(*plan, typedFieldEq{offset: off, kind: typedFieldString})
+		case reflect.Bool:
+			*plan = append(*plan, typedFieldEq{offset: off, kind: typedFieldBool})
+		case reflect.Int:
+			*plan = append(*plan, typedFieldEq{offset: off, kind: typedFieldInt})
+		case reflect.Int8:
+			*plan = append(*plan, typedFieldEq{offset: off, kind: typedFieldInt8})
+		case reflect.Int16:
+			*plan = append(*plan, typedFieldEq{offset: off, kind: typedFieldInt16})
+		case reflect.Int32:
+			*plan = append(*plan, typedFieldEq{offset: off, kind: typedFieldInt32})
+		case reflect.Int64:
+			*plan = append(*plan, typedFieldEq{offset: off, kind: typedFieldInt64})
+		case reflect.Uint:
+			*plan = append(*plan, typedFieldEq{offset: off, kind: typedFieldUint})
+		case reflect.Uint8:
+			*plan = append(*plan, typedFieldEq{offset: off, kind: typedFieldUint8})
+		case reflect.Uint16:
+			*plan = append(*plan, typedFieldEq{offset: off, kind: typedFieldUint16})
+		case reflect.Uint32:
+			*plan = append(*plan, typedFieldEq{offset: off, kind: typedFieldUint32})
+		case reflect.Uint64:
+			*plan = append(*plan, typedFieldEq{offset: off, kind: typedFieldUint64})
+		case reflect.Uintptr:
+			*plan = append(*plan, typedFieldEq{offset: off, kind: typedFieldUintptr})
+		case reflect.Float32:
+			*plan = append(*plan, typedFieldEq{offset: off, kind: typedFieldFloat32})
+		case reflect.Float64:
+			*plan = append(*plan, typedFieldEq{offset: off, kind: typedFieldFloat64})
+		case reflect.Complex64:
+			*plan = append(*plan, typedFieldEq{offset: off, kind: typedFieldComplex64})
+		case reflect.Complex128:
+			*plan = append(*plan, typedFieldEq{offset: off, kind: typedFieldComplex128})
+		case reflect.Slice:
+			*plan = append(*plan, typedFieldEq{offset: off, kind: typedFieldSlice})
+		case reflect.Map, reflect.Pointer, reflect.Chan, reflect.UnsafePointer:
+			*plan = append(*plan, typedFieldEq{offset: off, kind: typedFieldPtrLike})
+		case reflect.Func:
+			*plan = append(*plan, typedFieldEq{offset: off, kind: typedFieldFunc})
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func compareCompiledStructFields(plan []typedFieldEq, left, right unsafe.Pointer) bool {
+	for i := range plan {
+		f := plan[i]
+		la := unsafe.Add(left, f.offset)
+		ra := unsafe.Add(right, f.offset)
+		switch f.kind {
+		case typedFieldString:
+			if *(*string)(la) != *(*string)(ra) {
+				return false
+			}
+		case typedFieldBool:
+			if *(*bool)(la) != *(*bool)(ra) {
+				return false
+			}
+		case typedFieldInt:
+			if *(*int)(la) != *(*int)(ra) {
+				return false
+			}
+		case typedFieldInt8:
+			if *(*int8)(la) != *(*int8)(ra) {
+				return false
+			}
+		case typedFieldInt16:
+			if *(*int16)(la) != *(*int16)(ra) {
+				return false
+			}
+		case typedFieldInt32:
+			if *(*int32)(la) != *(*int32)(ra) {
+				return false
+			}
+		case typedFieldInt64:
+			if *(*int64)(la) != *(*int64)(ra) {
+				return false
+			}
+		case typedFieldUint:
+			if *(*uint)(la) != *(*uint)(ra) {
+				return false
+			}
+		case typedFieldUint8:
+			if *(*uint8)(la) != *(*uint8)(ra) {
+				return false
+			}
+		case typedFieldUint16:
+			if *(*uint16)(la) != *(*uint16)(ra) {
+				return false
+			}
+		case typedFieldUint32:
+			if *(*uint32)(la) != *(*uint32)(ra) {
+				return false
+			}
+		case typedFieldUint64:
+			if *(*uint64)(la) != *(*uint64)(ra) {
+				return false
+			}
+		case typedFieldUintptr:
+			if *(*uintptr)(la) != *(*uintptr)(ra) {
+				return false
+			}
+		case typedFieldFloat32:
+			if *(*float32)(la) != *(*float32)(ra) {
+				return false
+			}
+		case typedFieldFloat64:
+			if *(*float64)(la) != *(*float64)(ra) {
+				return false
+			}
+		case typedFieldComplex64:
+			if *(*complex64)(la) != *(*complex64)(ra) {
+				return false
+			}
+		case typedFieldComplex128:
+			if *(*complex128)(la) != *(*complex128)(ra) {
+				return false
+			}
+		case typedFieldSlice:
+			ls := (*rawSliceHeader)(la)
+			rs := (*rawSliceHeader)(ra)
+			if ls.len != rs.len || ls.data != rs.data {
+				return false
+			}
+		case typedFieldPtrLike:
+			if *(*unsafe.Pointer)(la) != *(*unsafe.Pointer)(ra) {
+				return false
+			}
+		case typedFieldFunc:
+			if *(*unsafe.Pointer)(la) != nil || *(*unsafe.Pointer)(ra) != nil {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 type typedPropsComparability uint8

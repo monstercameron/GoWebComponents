@@ -1,6 +1,11 @@
 package runtime
 
-import "fmt"
+import (
+	"fmt"
+	"runtime/debug"
+)
+
+const maxConsecutiveBoundaryRecoveries = 10
 
 // ErrorBoundaryType marks runtime-recognized error-boundary elements.
 type ErrorBoundaryType struct{}
@@ -70,6 +75,21 @@ func (parseRt *Runtime) recoverBoundaryError(parseSource *Fiber, parseRecovered 
 	}
 
 	parseErr := normalizeBoundaryError(parseRecovered)
+	parseCount := boundaryRecoveryCount(parseBoundary) + 1
+	if parseCount > maxConsecutiveBoundaryRecoveries {
+		ReportDiagnosticWithContext(
+			"runtime",
+			DiagnosticError,
+			fmt.Sprintf("error boundary exceeded %d consecutive recoveries; escalating %s failure: %v", maxConsecutiveBoundaryRecoveries, parsePhase, parseErr),
+			diagnosticPathWithSource(parseSource),
+			diagnosticComponentStack(parseSource),
+		)
+		if parseBoundary.parent != nil {
+			return parseRt.recoverBoundaryError(parseBoundary.parent, parseRecovered, parsePhase)
+		}
+		return nil, false
+	}
+	parseRt.setBoundaryRecoveryCount(parseBoundary, parseCount, true)
 	parseRt.setBoundaryError(parseBoundary, parseErr, string(parsePhase))
 	parseRt.invokeBoundaryOnError(parseBoundary, parseErr)
 	ReportDiagnosticWithContext(
@@ -82,6 +102,7 @@ func (parseRt *Runtime) recoverBoundaryError(parseSource *Fiber, parseRecovered 
 
 	if parsePhase == boundaryPhaseRender {
 		parseRt.renderBoundaryChildren(parseBoundary)
+		parseRt.pruneReusedBoundaryFallbackDeletions(parseBoundary)
 		if parseBoundary.child != nil {
 			return parseBoundary.child, true
 		}
@@ -180,6 +201,80 @@ func (parseRt *Runtime) clearBoundaryError(parseBoundary *Fiber) {
 	}
 }
 
+// boundaryRecoveryCount returns the highest recorded consecutive recovery
+// count across a boundary fiber and its alternate generation.
+func boundaryRecoveryCount(parseFiber *Fiber) int {
+	if parseFiber == nil {
+		return 0
+	}
+	parseCount := parseFiber.getBoundaryRecoveryCount()
+	if parseFiber.alternate != nil {
+		if parseAltCount := parseFiber.alternate.getBoundaryRecoveryCount(); parseAltCount > parseCount {
+			parseCount = parseAltCount
+		}
+	}
+	return parseCount
+}
+
+// boundaryRecoveredThisPass reports whether either fiber generation caught a
+// boundary error during the current render/commit pass.
+func boundaryRecoveredThisPass(parseFiber *Fiber) bool {
+	if parseFiber == nil {
+		return false
+	}
+	if parseFiber.hasBoundaryRecoveredThisPass() {
+		return true
+	}
+	return parseFiber.alternate != nil && parseFiber.alternate.hasBoundaryRecoveredThisPass()
+}
+
+// setBoundaryRecoveryCount updates the consecutive recovery count and pass
+// recovery marker across both generations of an error boundary fiber.
+func (parseRt *Runtime) setBoundaryRecoveryCount(parseBoundary *Fiber, parseCount int, isRecoveredThisPass bool) {
+	if parseBoundary == nil {
+		return
+	}
+	if parseCount == 0 && !isRecoveredThisPass && parseBoundary.cold == nil && (parseBoundary.alternate == nil || parseBoundary.alternate.cold == nil) {
+		return
+	}
+	if parseCount > 0 || isRecoveredThisPass || parseBoundary.cold != nil {
+		parseCold := parseBoundary.ensureCold()
+		parseCold.boundaryRecoveryCount = parseCount
+		parseCold.boundaryRecoveredThisPass = isRecoveredThisPass
+	}
+	if parseBoundary.alternate != nil && (parseCount > 0 || isRecoveredThisPass || parseBoundary.alternate.cold != nil) {
+		parseAltCold := parseBoundary.alternate.ensureCold()
+		parseAltCold.boundaryRecoveryCount = parseCount
+		parseAltCold.boundaryRecoveredThisPass = isRecoveredThisPass
+	}
+}
+
+// resetCleanBoundaryRecoveryCounts resets consecutive recovery counters on
+// boundaries that committed cleanly (render, DOM commit, and effects) with no
+// error caught in the pass.
+func (parseRt *Runtime) resetCleanBoundaryRecoveryCounts() {
+	if parseRt == nil || len(parseRt.pendingCleanBoundaries) == 0 {
+		return
+	}
+	for _, parseBoundary := range parseRt.pendingCleanBoundaries {
+		if parseBoundary == nil {
+			continue
+		}
+		if boundaryCapturedError(parseBoundary) != nil {
+			continue
+		}
+		if boundaryRecoveredThisPass(parseBoundary) {
+			if parseCount := boundaryRecoveryCount(parseBoundary); parseCount > 0 {
+				parseRt.setBoundaryRecoveryCount(parseBoundary, parseCount, false)
+			}
+			continue
+		}
+		parseRt.setBoundaryRecoveryCount(parseBoundary, 0, false)
+	}
+	clear(parseRt.pendingCleanBoundaries)
+	parseRt.pendingCleanBoundaries = parseRt.pendingCleanBoundaries[:0]
+}
+
 // invokeBoundaryOnError is a core package helper.
 func (parseRt *Runtime) invokeBoundaryOnError(parseBoundary *Fiber, parseErr error) {
 	if parseBoundary == nil || parseBoundary.props == nil || parseErr == nil {
@@ -194,7 +289,7 @@ func (parseRt *Runtime) invokeBoundaryOnError(parseBoundary *Fiber, parseErr err
 			ReportDiagnosticWithContext(
 				"runtime",
 				DiagnosticWarning,
-				fmt.Sprintf("error boundary onError callback panicked: %v", parseRecovered),
+				fmt.Sprintf("error boundary onError callback panicked: %v\n%s", parseRecovered, string(debug.Stack())),
 				diagnosticPathForFiber(parseBoundary),
 				diagnosticComponentStack(parseBoundary),
 			)
@@ -218,6 +313,34 @@ func boundaryResetKeysChanged(parseFiber *Fiber) bool {
 		return false
 	}
 	return !areDepsEqual(boundaryResetKeys(parseFiber.alternate.props), boundaryResetKeys(parseFiber.props))
+}
+
+// pruneReusedBoundaryFallbackDeletions removes previously queued deletion
+// records for fallback fibers that were immediately reused in the same render
+// pass after resetting a boundary child that panicked again.
+func (parseRt *Runtime) pruneReusedBoundaryFallbackDeletions(parseBoundary *Fiber) {
+	if parseRt == nil || parseBoundary == nil || len(parseRt.deletions) == 0 {
+		return
+	}
+	parseKept := parseRt.deletions[:0]
+	for _, parseDel := range parseRt.deletions {
+		parseReused := false
+		for parseChild := parseBoundary.child; parseChild != nil; parseChild = parseChild.sibling {
+			if parseChild == parseDel || parseChild.alternate == parseDel {
+				parseReused = true
+				break
+			}
+		}
+		if parseReused {
+			if parseDel.effectTag == effectTagDeletion {
+				parseDel.effectTag = effectTagNone
+			}
+			continue
+		}
+		parseKept = append(parseKept, parseDel)
+	}
+	clear(parseRt.deletions[len(parseKept):])
+	parseRt.deletions = parseKept
 }
 
 // resetBoundary is a core package helper.
@@ -247,7 +370,10 @@ func (parseRt *Runtime) renderBoundaryChildren(parseBoundary *Fiber) {
 		return
 	}
 
-	if boundaryCapturedError(parseBoundary) != nil && boundaryResetKeysChanged(parseBoundary) {
+	// Only reset on resetKeys change when the captured error came from a
+	// previous committed generation (alternate), not when this boundary just
+	// caught a fresh failure during the current render pass.
+	if parseBoundary.getBoundaryError() == nil && boundaryCapturedError(parseBoundary) != nil && boundaryResetKeysChanged(parseBoundary) {
 		parseRt.clearBoundaryError(parseBoundary)
 	}
 
@@ -264,6 +390,13 @@ func (parseRt *Runtime) renderBoundaryChildren(parseBoundary *Fiber) {
 		}
 		parseRt.reconcileChildren(parseBoundary, emptyChildren)
 		return
+	}
+
+	if parseCount := boundaryRecoveryCount(parseBoundary); parseCount > 0 {
+		parseRt.setBoundaryRecoveryCount(parseBoundary, parseCount, false)
+	}
+	if parseRt != nil && boundaryRecoveryCount(parseBoundary) > 0 {
+		parseRt.pendingCleanBoundaries = append(parseRt.pendingCleanBoundaries, parseBoundary)
 	}
 
 	if parseChildren := getFiberChildren(parseBoundary); parseChildren != nil {

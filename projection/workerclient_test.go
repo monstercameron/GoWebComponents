@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/monstercameron/GoWebComponents/v8/projection"
+	asynctest "github.com/monstercameron/GoWebComponents/v8/testkit/async"
 )
 
 // v5 — the worker request/reply plumbing.
@@ -108,45 +109,46 @@ func TestReplyReachesItsOwnRequest(parseT *testing.T) {
 // TestConcurrentRequestsDoNotCrossReplies is the property under contention: many
 // requests outstanding, replies arriving out of order.
 func TestConcurrentRequestsDoNotCrossReplies(parseT *testing.T) {
-	var parseClient *projection.WorkerClient
-	parsePoster := &recordingPoster{}
-	parsePoster.onPost = func(parseRequestID uint64, parseName string) {
-		// Reply out of order, and after a jitter that depends on the id, so
-		// replies genuinely interleave.
-		go func() {
-			time.Sleep(time.Duration(parseRequestID%5) * time.Millisecond)
-			parseClient.Deliver(parseRequestID, []byte(fmt.Sprintf("%d", parseRequestID)), nil)
-		}()
-	}
-	parseClient = buildWorkerClient(parseT, parsePoster)
+	asynctest.NoGoroutineLeaks(parseT)
+	asynctest.Bubble(parseT, func(s *asynctest.BubbleScope) {
+		var client *projection.WorkerClient
+		poster := &recordingPoster{}
+		poster.onPost = func(requestID uint64, name string) {
+			// Reply out of order, and after a jitter that depends on the id, so
+			// replies genuinely interleave.
+			go func() {
+				time.Sleep(time.Duration(requestID%5) * time.Millisecond)
+				client.Deliver(requestID, []byte(fmt.Sprintf("%d", requestID)), nil)
+			}()
+		}
+		client = buildWorkerClient(s.T, poster)
 
-	const parseCount = 40
-	var parseWait sync.WaitGroup
-	parseErrors := make(chan error, parseCount)
+		const count = 40
+		var wg sync.WaitGroup
+		errs := make(chan error, count)
 
-	for range parseCount {
-		parseWait.Add(1)
-		go func() {
-			defer parseWait.Done()
-			parseResponse, parseErr := parseClient.Send(context.Background(), "cmd", nil)
-			if parseErr != nil {
-				parseErrors <- parseErr
-				return
-			}
-			if len(parseResponse) == 0 {
-				parseErrors <- errors.New("empty reply")
-			}
-		}()
-	}
-	parseWait.Wait()
-	close(parseErrors)
+		for range count {
+			wg.Go(func() {
+				response, err := client.Send(context.Background(), "cmd", nil)
+				if err != nil {
+					errs <- err
+					return
+				}
+				if len(response) == 0 {
+					errs <- errors.New("empty reply")
+				}
+			})
+		}
+		wg.Wait()
+		close(errs)
 
-	for parseErr := range parseErrors {
-		parseT.Errorf("concurrent send: %v", parseErr)
-	}
-	if parseClient.InFlight() != 0 {
-		parseT.Errorf("%d requests leaked", parseClient.InFlight())
-	}
+		for err := range errs {
+			s.T.Errorf("concurrent send: %v", err)
+		}
+		if client.InFlight() != 0 {
+			s.T.Errorf("%d requests leaked", client.InFlight())
+		}
+	})
 }
 
 // ------------------------------------------------------- the slot lifecycle
@@ -155,78 +157,82 @@ func TestConcurrentRequestsDoNotCrossReplies(parseT *testing.T) {
 // avoid: a reply arriving after its request gave up, delivered to whatever now
 // holds that id.
 func TestALateReplyIsDroppedNotMisdelivered(parseT *testing.T) {
-	parsePoster := &recordingPoster{}
-	parseClient := buildWorkerClient(parseT, parsePoster)
+	asynctest.NoGoroutineLeaks(parseT)
+	asynctest.Bubble(parseT, func(s *asynctest.BubbleScope) {
+		poster := &recordingPoster{}
+		client := buildWorkerClient(s.T, poster)
 
-	parseCtx, parseCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer parseCancel()
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
 
-	if _, parseErr := parseClient.Send(parseCtx, "abandoned", nil); parseErr == nil {
-		parseT.Fatal("the request should have timed out")
-	}
-	parseAbandonedID := parsePoster.lastID()
+		if _, err := client.Send(ctx, "abandoned", nil); err == nil {
+			s.T.Fatal("the request should have timed out")
+		}
+		abandonedID := poster.lastID()
 
-	// The slot must be gone the moment the caller stopped waiting.
-	if parseClient.InFlight() != 0 {
-		parseT.Errorf("%d slots held after a timeout; the table grows for the session", parseClient.InFlight())
-	}
+		// The slot must be gone the moment the caller stopped waiting.
+		if client.InFlight() != 0 {
+			s.T.Errorf("%d slots held after a timeout; the table grows for the session", client.InFlight())
+		}
 
-	// The worker's late reply now finds nothing.
-	if parseClient.Deliver(parseAbandonedID, []byte("too late"), nil) {
-		parseT.Error("a late reply was delivered; it must be dropped")
-	}
+		// The worker's late reply now finds nothing.
+		if client.Deliver(abandonedID, []byte("too late"), nil) {
+			s.T.Error("a late reply was delivered; it must be dropped")
+		}
+	})
 }
 
 func TestCancellationReleasesTheSlot(parseT *testing.T) {
-	parsePoster := &recordingPoster{}
-	parseClient := buildWorkerClient(parseT, parsePoster)
+	asynctest.NoGoroutineLeaks(parseT)
+	asynctest.Bubble(parseT, func(s *asynctest.BubbleScope) {
+		poster := &recordingPoster{}
+		client := buildWorkerClient(s.T, poster)
 
-	parseCtx, parseCancel := context.WithCancel(context.Background())
-	go func() {
-		time.Sleep(10 * time.Millisecond)
-		parseCancel()
-	}()
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			time.Sleep(10 * time.Millisecond)
+			cancel()
+		}()
 
-	_, parseErr := parseClient.Send(parseCtx, "cmd", nil)
-	if !errors.Is(parseErr, context.Canceled) {
-		parseT.Errorf("err = %v, want context.Canceled", parseErr)
-	}
-	if parseClient.InFlight() != 0 {
-		parseT.Errorf("%d slots held after cancellation", parseClient.InFlight())
-	}
+		_, err := client.Send(ctx, "cmd", nil)
+		if !errors.Is(err, context.Canceled) {
+			s.T.Errorf("err = %v, want context.Canceled", err)
+		}
+		if client.InFlight() != 0 {
+			s.T.Errorf("%d slots held after cancellation", client.InFlight())
+		}
+	})
 }
 
 // TestDeliverNeverBlocksOnAnAbandonedRequest: an unbuffered reply channel would
 // wedge the message-event callback — and with it every OTHER reply — behind one
 // caller that had already given up.
 func TestDeliverNeverBlocksOnAnAbandonedRequest(parseT *testing.T) {
-	parsePoster := &recordingPoster{}
-	parseClient := buildWorkerClient(parseT, parsePoster)
+	asynctest.NoGoroutineLeaks(parseT)
+	asynctest.Bubble(parseT, func(s *asynctest.BubbleScope) {
+		poster := &recordingPoster{}
+		client := buildWorkerClient(s.T, poster)
 
-	parseCtx, parseCancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-	defer parseCancel()
-	go func() { _, _ = parseClient.Send(parseCtx, "cmd", nil) }()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+		defer cancel()
+		go func() { _, _ = client.Send(ctx, "cmd", nil) }()
 
-	// Wait until the request is actually registered.
-	for range 200 {
-		if parseClient.InFlight() > 0 {
-			break
+		// Wait until the request is actually registered and blocked on reply/timeout.
+		s.Wait()
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			// Whether this finds the slot or not, it must return promptly.
+			client.Deliver(poster.lastID(), []byte("reply"), nil)
+		}()
+
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			s.T.Fatal("Deliver blocked; the message callback would be wedged behind one abandoned request")
 		}
-		time.Sleep(time.Millisecond)
-	}
-
-	parseDone := make(chan struct{})
-	go func() {
-		defer close(parseDone)
-		// Whether this finds the slot or not, it must return promptly.
-		parseClient.Deliver(parsePoster.lastID(), []byte("reply"), nil)
-	}()
-
-	select {
-	case <-parseDone:
-	case <-time.After(time.Second):
-		parseT.Fatal("Deliver blocked; the message callback would be wedged behind one abandoned request")
-	}
+	})
 }
 
 // ------------------------------------------------------------ worker death
@@ -235,75 +241,76 @@ func TestDeliverNeverBlocksOnAnAbandonedRequest(parseT *testing.T) {
 // own timeout, and a caller with no timeout waits forever — which presents as
 // the app hanging rather than as the worker crashing.
 func TestWorkerDeathFailsEveryInFlightRequest(parseT *testing.T) {
-	parsePoster := &recordingPoster{}
-	parseClient := buildWorkerClient(parseT, parsePoster)
+	asynctest.NoGoroutineLeaks(parseT)
+	asynctest.Bubble(parseT, func(s *asynctest.BubbleScope) {
+		poster := &recordingPoster{}
+		client := buildWorkerClient(s.T, poster)
 
-	const parseCount = 6
-	parseResults := make(chan error, parseCount)
-	for range parseCount {
-		go func() {
-			_, parseErr := parseClient.Send(context.Background(), "cmd", nil)
-			parseResults <- parseErr
-		}()
-	}
-
-	for range 500 {
-		if parseClient.InFlight() == parseCount {
-			break
+		const count = 6
+		results := make(chan error, count)
+		for range count {
+			go func() {
+				_, err := client.Send(context.Background(), "cmd", nil)
+				results <- err
+			}()
 		}
-		time.Sleep(time.Millisecond)
-	}
 
-	parseFailed := parseClient.WorkerDied("the worker crashed")
-	if parseFailed != parseCount {
-		parseT.Errorf("failed %d requests, want all %d", parseFailed, parseCount)
-	}
+		// Wait until all Send goroutines are registered and durably blocked.
+		s.Wait()
 
-	for range parseCount {
-		select {
-		case parseErr := <-parseResults:
-			if parseErr == nil {
-				parseT.Error("an in-flight request succeeded after the worker died")
-				continue
-			}
-			// The kind matters: worker death MAY have applied, and a caller
-			// needs that to decide whether retrying is safe.
-			if parseKind := projection.Classify(parseErr); parseKind != projection.FailureWorkerDied {
-				parseT.Errorf("kind = %s, want worker-died", parseKind)
-			}
-		case <-time.After(2 * time.Second):
-			parseT.Fatal("a request was still waiting after the worker died")
+		failed := client.WorkerDied("the worker crashed")
+		if failed != count {
+			s.T.Errorf("failed %d requests, want all %d", failed, count)
 		}
-	}
 
-	if parseClient.InFlight() != 0 {
-		parseT.Errorf("%d slots survived the worker's death", parseClient.InFlight())
-	}
+		for range count {
+			select {
+			case err := <-results:
+				if err == nil {
+					s.T.Error("an in-flight request succeeded after the worker died")
+					continue
+				}
+				// The kind matters: worker death MAY have applied, and a caller
+				// needs that to decide whether retrying is safe.
+				if kind := projection.Classify(err); kind != projection.FailureWorkerDied {
+					s.T.Errorf("kind = %s, want worker-died", kind)
+				}
+			case <-time.After(2 * time.Second):
+				s.T.Fatal("a request was still waiting after the worker died")
+			}
+		}
+
+		if client.InFlight() != 0 {
+			s.T.Errorf("%d slots survived the worker's death", client.InFlight())
+		}
+	})
 }
 
 // TestRequestsAfterDeathAreRefusedImmediately: a dead worker never replies, so
 // posting into the void only buys a timeout that nothing can shorten.
 func TestRequestsAfterDeathAreRefusedImmediately(parseT *testing.T) {
-	parsePoster := &recordingPoster{}
-	parseClient := buildWorkerClient(parseT, parsePoster)
-	parseClient.WorkerDied("gone")
+	asynctest.Bubble(parseT, func(s *asynctest.BubbleScope) {
+		poster := &recordingPoster{}
+		client := buildWorkerClient(s.T, poster)
+		client.WorkerDied("gone")
 
-	parseStart := time.Now()
-	_, parseErr := parseClient.Send(context.Background(), "cmd", nil)
-	parseElapsed := time.Since(parseStart)
+		start := time.Now()
+		_, err := client.Send(context.Background(), "cmd", nil)
+		elapsed := time.Since(start)
 
-	if parseErr == nil {
-		parseT.Fatal("a request to a dead worker must fail")
-	}
-	if projection.Classify(parseErr) != projection.FailureWorkerDied {
-		parseT.Errorf("kind = %s, want worker-died", projection.Classify(parseErr))
-	}
-	if parseElapsed > 100*time.Millisecond {
-		parseT.Errorf("took %v to refuse; it must not wait", parseElapsed)
-	}
-	if len(parsePoster.posts) != 0 {
-		parseT.Error("a request was posted to a worker known to be dead")
-	}
+		if err == nil {
+			s.T.Fatal("a request to a dead worker must fail")
+		}
+		if projection.Classify(err) != projection.FailureWorkerDied {
+			s.T.Errorf("kind = %s, want worker-died", projection.Classify(err))
+		}
+		if elapsed > 100*time.Millisecond {
+			s.T.Errorf("took %v to refuse; it must not wait", elapsed)
+		}
+		if len(poster.posts) != 0 {
+			s.T.Error("a request was posted to a worker known to be dead")
+		}
+	})
 }
 
 func TestRestartAcceptsRequestsAgain(parseT *testing.T) {

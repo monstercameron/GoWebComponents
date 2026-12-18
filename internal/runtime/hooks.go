@@ -75,12 +75,12 @@ const initialHookSlotCapacity = 8
 
 func hookBackingCapacity(parseNeeded, parseMinimum int) int {
 	// Hook-heavy components commonly cross the initial eight-slot block. Jump
-	// straight to 32 there: the old needed*2 policy allocated 8, 18, then 38
-	// slots while building a 20-hook component, copying pointer-rich stores on
-	// every step. The plateau removes one allocation/copy and retains fewer
-	// total slots across the construction sequence.
-	if parseMinimum <= initialHookSlotCapacity && parseNeeded > initialHookSlotCapacity && parseNeeded <= 32 {
-		return 32
+	// straight to 4x the minimum (32 slots for memos/effects, 64 slots for
+	// paired states) so building a 20-hook component allocates once after the
+	// initial block instead of resizing twice.
+	parsePlateau := parseMinimum * 4
+	if parseMinimum <= initialHookSlotCapacity*2 && parseNeeded > parseMinimum && parseNeeded <= parsePlateau {
+		return parsePlateau
 	}
 	parseCapacity := parseNeeded * 2
 	if parseCapacity < parseMinimum {
@@ -215,13 +215,15 @@ func (parseSlot StateSlot[T]) applyStateUpdate(parseNewValueOrUpdater any, parse
 func GoUseStateSlot[T any](parseRt *Runtime, parseInitialValue T) StateSlot[T] {
 	parseFiber := requireCurrentHookFiber("GoUseState")
 	if parseFiber.hooks == nil {
-		parseFiber.hooks = &Hooks{owner: parseFiber}
+		parseFiber.hooks = acquireRenderHooks(parseFiber)
 	} else if parseFiber.hooks.owner == nil {
 		parseFiber.hooks.owner = parseFiber
 	}
 
 	parseHooks := parseFiber.hooks
-	recordHookSignature(parseHooks, "state")
+	if hookSignatureRecordingEnabled {
+		recordHookSignature(parseHooks, "state")
+	}
 	parseHooks.index++
 	parseStateIdx := parseHooks.stateIndex
 	parseHooks.stateIndex++
@@ -236,22 +238,23 @@ func GoUseStateSlot[T any](parseRt *Runtime, parseInitialValue T) StateSlot[T] {
 			parseHooks.states = parseNewStates
 		}
 
-		parseRestoredValue, parseOk := parseHooks.restoreStateValue(parseStateIdx)
-		if !parseOk {
-			parseRestoredValue = parseInitialValue
-		} else if parseCoerced, parseOk2 := coerceHotReloadValue(parseRestoredValue, reflect.TypeOf(parseInitialValue)); parseOk2 {
-			parseRestoredValue = parseCoerced
-		} else {
-			parseSnapshotType := fmt.Sprintf("%T", parseRestoredValue)
-			parseRestoredValue = parseInitialValue
-			ReportDiagnosticWithContext(
-				"runtime",
-				DiagnosticWarning,
-				fmt.Sprintf("hot reload state restore dropped for hook slot %d: snapshot value %s is not coercible to %T; using initial value",
-					parseStateIdx, parseSnapshotType, parseInitialValue),
-				diagnosticPathForFiber(parseFiber),
-				diagnosticComponentStack(parseFiber),
-			)
+		var parseRestoredValue any = parseInitialValue
+		if parseHooks.hotReloadRestore != nil {
+			if parseSnapshotVal, parseOk := parseHooks.restoreStateValue(parseStateIdx); parseOk {
+				if parseCoerced, parseOk2 := coerceHotReloadValue(parseSnapshotVal, reflect.TypeOf(parseInitialValue)); parseOk2 {
+					parseRestoredValue = parseCoerced
+				} else {
+					parseSnapshotType := fmt.Sprintf("%T", parseSnapshotVal)
+					ReportDiagnosticWithContext(
+						"runtime",
+						DiagnosticWarning,
+						fmt.Sprintf("hot reload state restore dropped for hook slot %d: snapshot value %s is not coercible to %T; using initial value",
+							parseStateIdx, parseSnapshotType, parseInitialValue),
+						diagnosticPathForFiber(parseFiber),
+						diagnosticComponentStack(parseFiber),
+					)
+				}
+			}
 		}
 		parseHooks.states[parseStateIdx*2] = parseRestoredValue
 		parseHooks.states[parseStateIdx*2+1] = parseRestoredValue
@@ -320,7 +323,7 @@ func goUseEffectImpl(parseEffect func() func(), parseLayout bool, parseDeps ...a
 	parseFiber := requireCurrentHookFiber("GoUseEffect")
 
 	if parseFiber.hooks == nil {
-		parseFiber.hooks = &Hooks{owner: parseFiber}
+		parseFiber.hooks = acquireRenderHooks(parseFiber)
 	} else if parseFiber.hooks.owner == nil {
 		parseFiber.hooks.owner = parseFiber
 	}
@@ -351,19 +354,9 @@ func goUseEffectImpl(parseEffect func() func(), parseLayout bool, parseDeps ...a
 		if parseNeeded2 <= cap(parseHooks.cleanups) {
 			parseHooks.cleanups = parseHooks.cleanups[:parseNeeded2]
 		} else {
-			parseNewCleanups := make([]func(), parseNeeded2, parseNeeded2*2)
+			parseNewCleanups := make([]func(), parseNeeded2, hookBackingCapacity(parseNeeded2, initialHookSlotCapacity))
 			copy(parseNewCleanups, parseHooks.cleanups)
 			parseHooks.cleanups = parseNewCleanups
-		}
-	}
-	if len(parseHooks.effectEpochs) <= parseCleanupIdx {
-		parseNeeded3 := parseCleanupIdx + 1
-		if parseNeeded3 <= cap(parseHooks.effectEpochs) {
-			parseHooks.effectEpochs = parseHooks.effectEpochs[:parseNeeded3]
-		} else {
-			parseNewEpochs := make([]int, parseNeeded3, parseNeeded3*2)
-			copy(parseNewEpochs, parseHooks.effectEpochs)
-			parseHooks.effectEpochs = parseNewEpochs
 		}
 	}
 
@@ -375,7 +368,7 @@ func goUseEffectImpl(parseEffect func() func(), parseLayout bool, parseDeps ...a
 	} else {
 		// Check if deps changed
 		parsePrevDeps := parseHooks.deps[parseDepIdx]
-		if len(parseDeps) == 0 || isAlwaysDeps(parseDeps) || !areDepsEqual(parsePrevDeps, parseDeps) || parseHooks.effectEpochs[parseCleanupIdx] != parseHooks.effectEpoch {
+		if len(parseDeps) == 0 || isAlwaysDeps(parseDeps) || !areDepsEqual(parsePrevDeps, parseDeps) || effectEpochChanged(parseHooks, parseCleanupIdx) {
 			checkHookDepStability(parseHooks, "effect", parseDepIdx, parsePrevDeps, parseDeps)
 			parseHooks.deps[parseDepIdx] = parseDeps
 			shouldRun = true
@@ -402,7 +395,7 @@ func goUseEffectImpl(parseEffect func() func(), parseLayout bool, parseDeps ...a
 			CleanupIndex: parseCleanupIdx,
 			Layout:       parseLayout,
 		})
-		parseHooks.effectEpochs[parseCleanupIdx] = parseHooks.effectEpoch
+		recordEffectEpoch(parseHooks, parseCleanupIdx)
 	}
 }
 
@@ -416,13 +409,15 @@ func goUseMemo(parseCompute func() any, parseTargetType reflect.Type, parseDeps 
 	parseFiber := requireCurrentHookFiber("GoUseMemo")
 
 	if parseFiber.hooks == nil {
-		parseFiber.hooks = &Hooks{owner: parseFiber}
+		parseFiber.hooks = acquireRenderHooks(parseFiber)
 	} else if parseFiber.hooks.owner == nil {
 		parseFiber.hooks.owner = parseFiber
 	}
 
 	parseHooks := parseFiber.hooks
-	recordHookSignature(parseHooks, "memo")
+	if hookSignatureRecordingEnabled {
+		recordHookSignature(parseHooks, "memo")
+	}
 	parseHooks.index++
 
 	parseMemoIdx := parseHooks.memoIndex
@@ -442,26 +437,27 @@ func goUseMemo(parseCompute func() any, parseTargetType reflect.Type, parseDeps 
 
 	parseMemo := &parseHooks.memos[parseMemoIdx]
 
-	if parseMemo.deps == nil {
+	if !parseMemo.initialized && parseHooks.hotReloadRestore != nil {
 		if parseRestoredValue, parseRestoredDeps, parseOk := parseHooks.restoreMemoValue(parseMemoIdx); parseOk {
 			if parseCoerced, parseOk2 := coerceHotReloadValue(parseRestoredValue, parseTargetType); parseOk2 {
 				parseMemo.value = parseCoerced
 				parseMemo.deps = parseRestoredDeps
 				parseMemo.singleDep = nil
 				parseMemo.hasSingleDep = false
+				parseMemo.initialized = true
 			}
 		}
 	}
 
-	// Check if we need to recompute: only if deps changed (or this is the first render and memo.deps is uninitialized)
-	// First render: memo.deps will be nil, so we need to initialize it
-	// Subsequent renders: check if deps changed
-	if parseMemo.deps == nil || isAlwaysDeps(parseDeps) || !areDepsEqual(parseMemo.deps, parseDeps) {
+	// Check if we need to recompute: only if deps changed (or this is the first render).
+	// Passing zero deps memoizes once (matching React's []); use AlwaysDependency to recompute every render.
+	if !parseMemo.initialized || isAlwaysDeps(parseDeps) || !areDepsEqual(parseMemo.deps, parseDeps) {
 		checkHookDepStability(parseHooks, "memo", parseMemoIdx, parseMemo.deps, parseDeps)
 		parseMemo.value = parseCompute()
 		parseMemo.deps = parseDeps
 		parseMemo.singleDep = nil
 		parseMemo.hasSingleDep = false
+		parseMemo.initialized = true
 	}
 
 	return parseMemo.value
@@ -473,7 +469,7 @@ func ensureMemoSlot(parseName string) *memoizedValue {
 	parseFiber := requireCurrentHookFiber(parseName)
 
 	if parseFiber.hooks == nil {
-		parseFiber.hooks = &Hooks{owner: parseFiber}
+		parseFiber.hooks = acquireRenderHooks(parseFiber)
 	} else if parseFiber.hooks.owner == nil {
 		parseFiber.hooks.owner = parseFiber
 	}
@@ -515,24 +511,26 @@ func hookRestoreForMemoSlot() (any, []any, bool) {
 func GoUseMemoFor[T any](parseCompute func() T, parseDeps ...any) T {
 	parseMemo := ensureMemoSlot("GoUseMemo")
 
-	if parseMemo.deps == nil {
+	if !parseMemo.initialized {
 		if parseRestoredValue, parseRestoredDeps, parseOk := hookRestoreForMemoSlot(); parseOk {
 			if parseCoerced, parseOk2 := coerceHotReloadValue(parseRestoredValue, reflect.TypeFor[T]()); parseOk2 {
 				parseMemo.value = parseCoerced
 				parseMemo.deps = parseRestoredDeps
 				parseMemo.singleDep = nil
 				parseMemo.hasSingleDep = false
+				parseMemo.initialized = true
 			}
 		}
 	}
 
-	if parseMemo.deps == nil || isAlwaysDeps(parseDeps) || !areDepsEqual(parseMemo.deps, parseDeps) {
+	if !parseMemo.initialized || isAlwaysDeps(parseDeps) || !areDepsEqual(parseMemo.deps, parseDeps) {
 		checkCurrentMemoDepStability(parseMemo.deps, parseDeps)
 		parseValue := parseCompute()
 		parseMemo.value = parseValue
 		parseMemo.deps = parseDeps
 		parseMemo.singleDep = nil
 		parseMemo.hasSingleDep = false
+		parseMemo.initialized = true
 		return parseValue
 	}
 	parseValue, _ := parseMemo.value.(T)
@@ -550,13 +548,15 @@ func GoUseMemoOf[T any, D comparable](parseCompute func(D) T, parseDep D) T {
 	parseFiber := requireCurrentHookFiber("GoUseMemo")
 
 	if parseFiber.hooks == nil {
-		parseFiber.hooks = &Hooks{owner: parseFiber}
+		parseFiber.hooks = acquireRenderHooks(parseFiber)
 	} else if parseFiber.hooks.owner == nil {
 		parseFiber.hooks.owner = parseFiber
 	}
 
 	parseHooks := parseFiber.hooks
-	recordHookSignature(parseHooks, "memo")
+	if hookSignatureRecordingEnabled {
+		recordHookSignature(parseHooks, "memo")
+	}
 	parseHooks.index++
 
 	parseMemoIdx := parseHooks.memoIndex
@@ -593,6 +593,7 @@ func GoUseMemoOf[T any, D comparable](parseCompute func(D) T, parseDep D) T {
 	parseMemo.deps = nil
 	parseMemo.singleDep = parseDep
 	parseMemo.hasSingleDep = true
+	parseMemo.initialized = true
 	return parseValue
 }
 
@@ -603,13 +604,15 @@ func GoUseEffectOf[D comparable](parseEffect func() func(), parseDep D) {
 	parseFiber := requireCurrentHookFiber("GoUseEffect")
 
 	if parseFiber.hooks == nil {
-		parseFiber.hooks = &Hooks{owner: parseFiber}
+		parseFiber.hooks = acquireRenderHooks(parseFiber)
 	} else if parseFiber.hooks.owner == nil {
 		parseFiber.hooks.owner = parseFiber
 	}
 
 	parseHooks := parseFiber.hooks
-	recordHookSignature(parseHooks, "effect")
+	if hookSignatureRecordingEnabled {
+		recordHookSignature(parseHooks, "effect")
+	}
 	parseHooks.index++
 
 	parseDepIdx := parseHooks.depIndex
@@ -637,11 +640,12 @@ func GoUseEffectOf[D comparable](parseEffect func() func(), parseDep D) {
 		shouldRun = true
 	} else {
 		parsePrev, parseOk := parseSingleDep.value.(D)
-		if !parseOk || parsePrev != parseDep || parseHooks.effectEpochs[parseCleanupIdx] != parseHooks.effectEpoch {
+		if !parseOk || parsePrev != parseDep {
+			parseSingleDep.value = parseDep
+			shouldRun = true
+		} else if effectEpochChanged(parseHooks, parseCleanupIdx) {
 			shouldRun = true
 		}
-		parseSingleDep.value = parseDep
-		parseSingleDep.valid = true
 	}
 
 	if shouldRun {
@@ -652,23 +656,23 @@ func GoUseEffectOf[D comparable](parseEffect func() func(), parseDep D) {
 			Fn:           parseEffect,
 			CleanupIndex: parseCleanupIdx,
 		})
-		parseHooks.effectEpochs[parseCleanupIdx] = parseHooks.effectEpoch
+		recordEffectEpoch(parseHooks, parseCleanupIdx)
 	}
 }
 
-// growTypedEffectSlots omits the generic dependency slice. UseEffectOf's API
-// contract forbids swapping it with UseEffect at the same hook position, and
-// its single comparable dependency already has dedicated storage.
-func growTypedEffectSlots(parseHooks *Hooks, parseCleanupIdx int) {
-	if len(parseHooks.cleanups) <= parseCleanupIdx {
-		parseNeeded := parseCleanupIdx + 1
-		if parseNeeded <= cap(parseHooks.cleanups) {
-			parseHooks.cleanups = parseHooks.cleanups[:parseNeeded]
-		} else {
-			parseNewCleanups := make([]func(), parseNeeded, hookBackingCapacity(parseNeeded, initialHookSlotCapacity))
-			copy(parseNewCleanups, parseHooks.cleanups)
-			parseHooks.cleanups = parseNewCleanups
-		}
+func effectEpochChanged(parseHooks *Hooks, parseCleanupIdx int) bool {
+	if parseHooks.effectEpoch == 0 && len(parseHooks.effectEpochs) == 0 {
+		return false
+	}
+	if parseCleanupIdx >= len(parseHooks.effectEpochs) {
+		return parseHooks.effectEpoch != 0
+	}
+	return parseHooks.effectEpochs[parseCleanupIdx] != parseHooks.effectEpoch
+}
+
+func recordEffectEpoch(parseHooks *Hooks, parseCleanupIdx int) {
+	if parseHooks.effectEpoch == 0 && len(parseHooks.effectEpochs) == 0 {
+		return
 	}
 	if len(parseHooks.effectEpochs) <= parseCleanupIdx {
 		parseNeeded := parseCleanupIdx + 1
@@ -678,6 +682,22 @@ func growTypedEffectSlots(parseHooks *Hooks, parseCleanupIdx int) {
 			parseNewEpochs := make([]int, parseNeeded, hookBackingCapacity(parseNeeded, initialHookSlotCapacity))
 			copy(parseNewEpochs, parseHooks.effectEpochs)
 			parseHooks.effectEpochs = parseNewEpochs
+		}
+	}
+	parseHooks.effectEpochs[parseCleanupIdx] = parseHooks.effectEpoch
+}
+
+// growTypedEffectSlots omits the generic dependency slice and defers
+// effectEpochs allocation until hot reload actually bumps effectEpoch.
+func growTypedEffectSlots(parseHooks *Hooks, parseCleanupIdx int) {
+	if len(parseHooks.cleanups) <= parseCleanupIdx {
+		parseNeeded := parseCleanupIdx + 1
+		if parseNeeded <= cap(parseHooks.cleanups) {
+			parseHooks.cleanups = parseHooks.cleanups[:parseNeeded]
+		} else {
+			parseNewCleanups := make([]func(), parseNeeded, hookBackingCapacity(parseNeeded, initialHookSlotCapacity))
+			copy(parseNewCleanups, parseHooks.cleanups)
+			parseHooks.cleanups = parseNewCleanups
 		}
 	}
 }
@@ -693,7 +713,7 @@ func GoUseCallback(parseFn any, parseDeps ...any) any {
 	parseFiber := requireCurrentHookFiber("GoUseCallback")
 
 	if parseFiber.hooks == nil {
-		parseFiber.hooks = &Hooks{owner: parseFiber}
+		parseFiber.hooks = acquireRenderHooks(parseFiber)
 	} else if parseFiber.hooks.owner == nil {
 		parseFiber.hooks.owner = parseFiber
 	}
@@ -719,11 +739,13 @@ func GoUseCallback(parseFn any, parseDeps ...any) any {
 
 	parseCallback := &parseHooks.callbacks[parseCallbackIdx]
 
-	// Check if we need to update: only if deps changed or this is the first render
-	if parseCallback.deps == nil || isAlwaysDeps(parseDeps) || !areDepsEqual(parseCallback.deps, parseDeps) {
+	// Check if we need to update: only if deps changed or this is the first render.
+	// Passing zero deps memoizes once; use AlwaysDependency to update every render.
+	if !parseCallback.initialized || isAlwaysDeps(parseDeps) || !areDepsEqual(parseCallback.deps, parseDeps) {
 		checkHookDepStability(parseHooks, "callback", parseCallbackIdx, parseCallback.deps, parseDeps)
 		parseCallback.fn = parseFn
 		parseCallback.deps = parseDeps
+		parseCallback.initialized = true
 	}
 
 	return parseCallback.fn
@@ -736,7 +758,7 @@ func GoUseRef(parseInitialValue any) *RefValue {
 	parseFiber := requireCurrentHookFiber("GoUseRef")
 
 	if parseFiber.hooks == nil {
-		parseFiber.hooks = &Hooks{owner: parseFiber}
+		parseFiber.hooks = acquireRenderHooks(parseFiber)
 	} else if parseFiber.hooks.owner == nil {
 		parseFiber.hooks.owner = parseFiber
 	}
@@ -779,7 +801,7 @@ func GoUseId() string {
 	parseFiber := requireCurrentHookFiber("GoUseId")
 
 	if parseFiber.hooks == nil {
-		parseFiber.hooks = &Hooks{owner: parseFiber}
+		parseFiber.hooks = acquireRenderHooks(parseFiber)
 	} else if parseFiber.hooks.owner == nil {
 		parseFiber.hooks.owner = parseFiber
 	}
@@ -847,7 +869,7 @@ func GoUseFunc(parseFn any) any {
 	parseFiber := requireCurrentHookFiber("GoUseFunc")
 
 	if parseFiber.hooks == nil {
-		parseFiber.hooks = &Hooks{owner: parseFiber}
+		parseFiber.hooks = acquireRenderHooks(parseFiber)
 	} else if parseFiber.hooks.owner == nil {
 		parseFiber.hooks.owner = parseFiber
 	}
@@ -1100,13 +1122,15 @@ func fastEqual(parseA, parseB any) bool {
 		return false
 	}
 
-	// Get types only for non-primitive fallbacks.
-	parseTa := reflect.TypeOf(parseA)
-	parseTb := reflect.TypeOf(parseB)
-
-	if parseTa != parseTb {
+	// Reject mismatched dynamic types in O(1) before touching reflect.
+	parseAHeader := (*emptyInterfaceHeader)(unsafe.Pointer(&parseA))
+	parseBHeader := (*emptyInterfaceHeader)(unsafe.Pointer(&parseB))
+	if parseAHeader.typ != parseBHeader.typ {
 		return false
 	}
+
+	// Get types only for non-primitive fallbacks.
+	parseTa := reflect.TypeOf(parseA)
 
 	if parseTa.Kind() == reflect.Func {
 		return sameFunctionIdentity(parseA, parseB)

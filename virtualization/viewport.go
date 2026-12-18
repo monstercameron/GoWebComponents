@@ -2,6 +2,7 @@ package virtualization
 
 import (
 	"errors"
+	"iter"
 	"math"
 )
 
@@ -17,6 +18,17 @@ func (parseR Range) Len() int {
 		return 0
 	}
 	return parseR.End - parseR.Start
+}
+
+// Indices returns an iterator yielding every index in [Start, End).
+func (parseR Range) Indices() iter.Seq[int] {
+	return func(yield func(int) bool) {
+		for idx := parseR.Start; idx < parseR.End; idx++ {
+			if !yield(idx) {
+				return
+			}
+		}
+	}
 }
 
 // ViewportConfig describes the fixed-height list contract used by the first

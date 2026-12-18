@@ -1,10 +1,11 @@
 package flags
 
 import (
-	"hash/fnv"
+	"iter"
 	"maps"
 	"math"
 
+	"github.com/monstercameron/GoWebComponents/v8/internal/jsoncodec"
 	"github.com/monstercameron/GoWebComponents/v8/state"
 )
 
@@ -234,19 +235,50 @@ func getSaturatedWeight(parseSum int, parseWeight int) int {
 	return parseSum + parseWeight
 }
 
-// getBucket returns a deterministic bucket in the range [0, parseModulo).
-func getBucket(parseName string, parseSalt string, parseSubject string, parseModulo int) int {
-	if parseModulo <= 0 {
+// AllFlags returns an iterator over all flags in the set without copying the backing map.
+func (parseSet Set) AllFlags() iter.Seq2[string, Flag] {
+	return maps.All(parseSet.Flags)
+}
+
+// JSON decodes the current flag value as JSON into T, returning fallback when blank or invalid.
+func (parseHandle FlagHandle) JSON[T any](fallback T) T {
+	raw := parseHandle.Get().Value
+	if raw == "" {
+		return fallback
+	}
+	var decoded T
+	if err := jsoncodec.Unmarshal([]byte(raw), &decoded); err != nil {
+		return fallback
+	}
+	return decoded
+}
+
+// getBucket returns a deterministic bucket in the range [0, parseModulo) without heap allocations.
+func getBucket(name string, salt string, subject string, modulo int) int {
+	if modulo <= 0 {
 		return 0
 	}
-	parseHash := fnv.New32a()
-	_, _ = parseHash.Write([]byte(parseName))
-	_, _ = parseHash.Write([]byte{0})
-	_, _ = parseHash.Write([]byte(parseSalt))
-	_, _ = parseHash.Write([]byte{0})
-	_, _ = parseHash.Write([]byte(parseSubject))
+	const (
+		offset32 uint32 = 2166136261
+		prime32  uint32 = 16777619
+	)
+	h := offset32
+	for i := 0; i < len(name); i++ {
+		h ^= uint32(name[i])
+		h *= prime32
+	}
+	h *= prime32 // byte 0 (h ^ 0 == h)
+	for i := 0; i < len(salt); i++ {
+		h ^= uint32(salt[i])
+		h *= prime32
+	}
+	h *= prime32 // byte 0
+	for i := 0; i < len(subject); i++ {
+		h ^= uint32(subject[i])
+		h *= prime32
+	}
 	// Reduce in 64 bits: truncating the modulo to uint32 turned a total weight of exactly 2^32
 	// into a zero divisor. For every modulo below 2^32 the result is unchanged, so existing
 	// subjects keep their buckets.
-	return int(uint64(parseHash.Sum32()) % uint64(parseModulo))
+	return int(uint64(h) % uint64(modulo))
 }

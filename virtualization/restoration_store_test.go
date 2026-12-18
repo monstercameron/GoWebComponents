@@ -17,7 +17,7 @@ func TestRestorationStoreIsBoundedLRU(parseT *testing.T) {
 	restorationStore.mu.Unlock()
 
 	total := maxRestorationSnapshots + 50
-	for parseI := 0; parseI < total; parseI++ {
+	for parseI := range total {
 		storeRestorationSnapshot("list-"+strconv.Itoa(parseI), restorationSnapshot{ScrollTop: float64(parseI)})
 	}
 
@@ -51,7 +51,7 @@ func TestRestorationStoreReStoreDoesNotGrowOrder(parseT *testing.T) {
 	restorationStore.order = nil
 	restorationStore.mu.Unlock()
 
-	for parseI := 0; parseI < 500; parseI++ {
+	for parseI := range 500 {
 		storeRestorationSnapshot("same-list", restorationSnapshot{ScrollTop: float64(parseI)})
 	}
 

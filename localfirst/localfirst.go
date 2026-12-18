@@ -20,6 +20,7 @@ import (
 	"maps"
 	"sort"
 	"sync"
+	"uuid"
 )
 
 // Clock is a logical, Lamport-style timestamp for last-write-wins resolution: the higher
@@ -64,10 +65,21 @@ type Replica struct {
 	pending []Mutation
 }
 
+// NewClientID returns a collision-free, time-ordered UUIDv7 identifier for
+// CRDT replicas and collaborative sessions.
+func NewClientID() string {
+	return uuid.NewV7().String()
+}
+
 // NewReplica creates an empty replica with a stable, globally-unique id (the id breaks
 // write-conflict ties, so distinct replicas must use distinct ids).
 func NewReplica(parseID string) *Replica {
 	return &Replica{id: parseID, records: map[string]Record{}}
+}
+
+// NewAutoReplica creates an empty replica with a freshly generated UUIDv7 id.
+func NewAutoReplica() *Replica {
+	return NewReplica(NewClientID())
 }
 
 // nextClock mints the next logical clock for a local write. Caller holds mu.

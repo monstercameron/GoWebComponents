@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -43,15 +44,18 @@ const (
 	KindInlineHandler FindingKind = "inline-handler"
 )
 
-// Finding is one rules-of-hooks violation. Pos is the source location, Hook the
-// offending hook's name, Kind the violation category, and Func the enclosing
-// component/function symbol (empty when the hook is in an anonymous function), so a
-// message can name exactly where the problem is.
+// Finding is one rules-of-hooks violation. Pos is the source location,
+// TokenPos and TokenEnd record the raw AST token span for go/analysis callers,
+// Hook the offending hook's name, Kind the violation category, and Func the
+// enclosing component/function symbol (empty when the hook is in an anonymous
+// function), so a message can name exactly where the problem is.
 type Finding struct {
-	Pos  token.Position
-	Hook string
-	Kind FindingKind
-	Func string
+	Pos      token.Position
+	TokenPos token.Pos
+	TokenEnd token.Pos
+	Hook     string
+	Kind     FindingKind
+	Func     string
 }
 
 // in returns " in <Func>" when the enclosing symbol is known, else "".
@@ -111,7 +115,17 @@ func CheckSource(parseFilename string, parseSrc []byte) ([]Finding, error) {
 	if parseErr != nil {
 		return nil, parseErr
 	}
-	return checkFile(parseFset, parseFile, parseSrc), nil
+	return CheckASTFile(parseFset, parseFile, parseSrc), nil
+}
+
+// CheckASTFile analyzes an already-parsed AST file using its FileSet and optional
+// source bytes so go/analysis passes can invoke hookcheck without re-parsing or
+// reading from disk.
+func CheckASTFile(fset *token.FileSet, file *ast.File, src []byte) []Finding {
+	if fset == nil || file == nil {
+		return nil
+	}
+	return checkFile(fset, file, src)
 }
 
 // ignoreLines splits hookcheck:ignore directives into trailing (on the same line
@@ -128,8 +142,10 @@ func ignoreLines(parseFset *token.FileSet, parseFile *ast.File, parseSrc []byte)
 			}
 			parsePos := parseFset.Position(parseComment.Pos())
 			parseLineStart := parsePos.Offset - (parsePos.Column - 1)
-			parsePrefixIsBlank := parseLineStart >= 0 && parseLineStart <= len(parseSrc) &&
-				strings.TrimSpace(string(parseSrc[parseLineStart:parsePos.Offset])) == ""
+			parsePrefixIsBlank := parsePos.Column == 1
+			if !parsePrefixIsBlank && parseLineStart >= 0 && parsePos.Offset <= len(parseSrc) && parseLineStart <= parsePos.Offset {
+				parsePrefixIsBlank = strings.TrimSpace(string(parseSrc[parseLineStart:parsePos.Offset])) == ""
+			}
 			if parsePrefixIsBlank {
 				parseLeading[parsePos.Line] = true
 			} else {
@@ -201,10 +217,12 @@ func checkFile(parseFset *token.FileSet, parseFile *ast.File, parseSrc []byte) [
 				parsePos := parseFset.Position(parseCall.Pos())
 				if !parseTrailing[parsePos.Line] && !parseLeading[parsePos.Line-1] {
 					parseFindings = append(parseFindings, Finding{
-						Pos:  parsePos,
-						Hook: parseName,
-						Kind: KindInlineHandler,
-						Func: enclosingFuncName(parsePath),
+						Pos:      parsePos,
+						TokenPos: parseCall.Pos(),
+						TokenEnd: parseCall.End(),
+						Hook:     parseName,
+						Kind:     KindInlineHandler,
+						Func:     enclosingFuncName(parsePath),
 					})
 				}
 			}
@@ -224,10 +242,12 @@ func checkFile(parseFset *token.FileSet, parseFile *ast.File, parseSrc []byte) [
 					// standalone directive on the line immediately above.
 					if !parseTrailing[parsePos.Line] && !parseLeading[parsePos.Line-1] {
 						parseFindings = append(parseFindings, Finding{
-							Pos:  parsePos,
-							Hook: parseName,
-							Kind: parseKind,
-							Func: enclosingFuncName(parsePath),
+							Pos:      parsePos,
+							TokenPos: parseCall.Pos(),
+							TokenEnd: parseCall.End(),
+							Hook:     parseName,
+							Kind:     parseKind,
+							Func:     enclosingFuncName(parsePath),
 						})
 					}
 				}
@@ -244,8 +264,8 @@ func checkFile(parseFset *token.FileSet, parseFile *ast.File, parseSrc []byte) [
 // is in a new scope, so a loop OUTSIDE that closure does not make it "in a loop".
 func loopDepthFromPath(parsePath []ast.Node) int {
 	parseDepth := 0
-	for parseI := len(parsePath) - 1; parseI >= 0; parseI-- {
-		switch parsePath[parseI].(type) {
+	for _, p := range slices.Backward(parsePath) {
+		switch p.(type) {
 		case *ast.FuncLit:
 			return parseDepth
 		case *ast.ForStmt, *ast.RangeStmt:
@@ -261,8 +281,8 @@ func loopDepthFromPath(parsePath []ast.Node) int {
 // tag of a switch runs every render and is NOT flagged; only branch bodies are.
 // The scan stops at the nearest function-literal boundary, like loopDepthFromPath.
 func conditionalFromPath(parsePath []ast.Node) bool {
-	for parseI := len(parsePath) - 1; parseI >= 0; parseI-- {
-		switch parseNode := parsePath[parseI].(type) {
+	for parseI, p := range slices.Backward(parsePath) {
+		switch parseNode := p.(type) {
 		case *ast.FuncLit:
 			return false
 		case *ast.CaseClause, *ast.CommClause:
@@ -330,8 +350,8 @@ func calleeName(parseFun ast.Expr) (string, string) {
 // html Map/MapKeyed call. The walk stops at the first func-literal boundary
 // that is not such a callback.
 func inListContext(parsePath []ast.Node) bool {
-	for parseI := len(parsePath) - 1; parseI >= 0; parseI-- {
-		switch parseNode := parsePath[parseI].(type) {
+	for parseI, p := range slices.Backward(parsePath) {
+		switch parseNode := p.(type) {
 		case *ast.ForStmt, *ast.RangeStmt:
 			return true
 		case *ast.FuncLit:
@@ -346,12 +366,7 @@ func inListContext(parsePath []ast.Node) bool {
 			if (parseName != "Map" && parseName != "MapKeyed") || (parseQualifier != "" && parseQualifier != "html" && parseQualifier != "shorthand") {
 				return false
 			}
-			for _, parseArg := range parseParent.Args {
-				if parseArg == ast.Expr(parseNode) {
-					return true
-				}
-			}
-			return false
+			return slices.Contains(parseParent.Args, ast.Expr(parseNode))
 		case *ast.FuncDecl:
 			return false
 		}
@@ -363,8 +378,8 @@ func inListContext(parsePath []ast.Node) bool {
 // (the component), or "" when the hook is inside an anonymous function with no
 // named declaration on the path.
 func enclosingFuncName(parsePath []ast.Node) string {
-	for parseI := len(parsePath) - 1; parseI >= 0; parseI-- {
-		if parseDecl, parseOk := parsePath[parseI].(*ast.FuncDecl); parseOk && parseDecl.Name != nil {
+	for _, p := range slices.Backward(parsePath) {
+		if parseDecl, parseOk := p.(*ast.FuncDecl); parseOk && parseDecl.Name != nil {
 			return parseDecl.Name.Name
 		}
 	}

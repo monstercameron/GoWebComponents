@@ -6,6 +6,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/monstercameron/GoWebComponents/v8/internal/errcode"
@@ -67,6 +68,7 @@ func renderToStringScoped(parseElement *Element, parseInitialAtoms map[string]an
 
 	parseCtx := newTopLevelSSRContext(parseInitialAtoms)
 	var parseBuilder strings.Builder
+	parseBuilder.Grow(256)
 	if parseErr2 := renderElementToString(&parseBuilder, parseElement, parseCtx); parseErr2 != nil {
 		return "", parseErr2
 	}
@@ -506,7 +508,9 @@ func renderChildrenToString(parseBuilder *strings.Builder, parseChildren []any, 
 		case string:
 			writeSerializedEscapedString(parseBuilder, parseValue)
 		default:
-			writeSerializedEscapedString(parseBuilder, fmt.Sprint(parseValue))
+			if !writeSSRScalar(parseBuilder, parseValue) {
+				writeSerializedEscapedString(parseBuilder, fmt.Sprint(parseValue))
+			}
 		}
 	}
 	return nil
@@ -587,7 +591,7 @@ func resolveComponentElement(parseElement *Element, parseCtx map[int64]any) (*El
 		if len(parseResult) != 1 || parseResult[0].IsNil() {
 			return nil
 		}
-		parseOut, _ := parseResult[0].Interface().(*Element)
+		parseOut, _ := reflect.TypeAssert[*Element](parseResult[0])
 		return parseOut
 	})
 	return parseResolved, nil
@@ -735,10 +739,48 @@ func writeSSRProps(parseBuilder *strings.Builder, parseProps map[string]any, par
 			parseBuilder.WriteByte(' ')
 			parseBuilder.WriteString(parseName)
 			parseBuilder.WriteString(`="`)
-			writeSerializedEscapedString(parseBuilder, fmt.Sprint(parseTyped))
+			if !writeSSRScalar(parseBuilder, parseTyped) {
+				writeSerializedEscapedString(parseBuilder, fmt.Sprint(parseTyped))
+			}
 			parseBuilder.WriteByte('"')
 		}
 	}
+}
+
+// writeSSRScalar appends numeric or bool values using strconv without fmt reflection or escaping scans.
+func writeSSRScalar(parseBuilder *strings.Builder, parseValue any) bool {
+	var parseBuf [64]byte
+	switch parseTyped := parseValue.(type) {
+	case int:
+		parseBuilder.Write(strconv.AppendInt(parseBuf[:0], int64(parseTyped), 10))
+	case int64:
+		parseBuilder.Write(strconv.AppendInt(parseBuf[:0], parseTyped, 10))
+	case float64:
+		parseBuilder.Write(strconv.AppendFloat(parseBuf[:0], parseTyped, 'g', -1, 64))
+	case bool:
+		parseBuilder.Write(strconv.AppendBool(parseBuf[:0], parseTyped))
+	case int8:
+		parseBuilder.Write(strconv.AppendInt(parseBuf[:0], int64(parseTyped), 10))
+	case int16:
+		parseBuilder.Write(strconv.AppendInt(parseBuf[:0], int64(parseTyped), 10))
+	case int32:
+		parseBuilder.Write(strconv.AppendInt(parseBuf[:0], int64(parseTyped), 10))
+	case uint:
+		parseBuilder.Write(strconv.AppendUint(parseBuf[:0], uint64(parseTyped), 10))
+	case uint8:
+		parseBuilder.Write(strconv.AppendUint(parseBuf[:0], uint64(parseTyped), 10))
+	case uint16:
+		parseBuilder.Write(strconv.AppendUint(parseBuf[:0], uint64(parseTyped), 10))
+	case uint32:
+		parseBuilder.Write(strconv.AppendUint(parseBuf[:0], uint64(parseTyped), 10))
+	case uint64:
+		parseBuilder.Write(strconv.AppendUint(parseBuf[:0], parseTyped, 10))
+	case float32:
+		parseBuilder.Write(strconv.AppendFloat(parseBuf[:0], float64(parseTyped), 'g', -1, 32))
+	default:
+		return false
+	}
+	return true
 }
 
 // shouldSkipSSRProp is a core package helper.
@@ -777,12 +819,41 @@ func normalizeSSRAttrName(parseKey string) string {
 // urlBearingSSRAttr reports whether the browser interprets an attribute's value
 // as a URL, so a javascript:/vbscript: scheme in it would execute on navigation.
 func urlBearingSSRAttr(parseName string) bool {
-	switch strings.ToLower(parseName) {
-	case "href", "src", "action", "formaction", "poster", "data",
-		"xlink:href", "ping", "background", "cite", "longdesc":
-		return true
+	// All 11 URL-bearing HTML attributes have lengths between 3 ("src") and 10
+	// ("formaction", "xlink:href", "background"). Reject common names like
+	// "id", "class", and "data-*" without allocating via strings.ToLower.
+	parseLen := len(parseName)
+	if parseLen < 3 || parseLen > 10 {
+		return false
 	}
-	return false
+	switch parseName[0] {
+	case 'c', 'C':
+		if parseLen != 4 {
+			return false
+		}
+		return parseName == "cite" || strings.EqualFold(parseName, "cite")
+	case 'h', 'H':
+		return parseName == "href" || strings.EqualFold(parseName, "href")
+	case 's', 'S':
+		return parseName == "src" || strings.EqualFold(parseName, "src")
+	case 'a', 'A':
+		return parseName == "action" || strings.EqualFold(parseName, "action")
+	case 'f', 'F':
+		return parseName == "formaction" || strings.EqualFold(parseName, "formaction")
+	case 'p', 'P':
+		return parseName == "poster" || parseName == "ping" ||
+			strings.EqualFold(parseName, "poster") || strings.EqualFold(parseName, "ping")
+	case 'd', 'D':
+		return parseName == "data" || strings.EqualFold(parseName, "data")
+	case 'x', 'X':
+		return parseName == "xlink:href" || strings.EqualFold(parseName, "xlink:href")
+	case 'b', 'B':
+		return parseName == "background" || strings.EqualFold(parseName, "background")
+	case 'l', 'L':
+		return parseName == "longdesc" || strings.EqualFold(parseName, "longdesc")
+	default:
+		return false
+	}
 }
 
 // ssrURLScheme returns the scheme token of a URL value (the text before the first
@@ -867,7 +938,15 @@ func serializeSSRAttr(parseName string, parseValue any) (string, bool) {
 		// Serialized with sorted keys so SSR output is deterministic (#58).
 		return parseName + `="` + html.EscapeString(serializeStyleMap(parseTyped)) + `"`, true
 	default:
-		return parseName + `="` + html.EscapeString(fmt.Sprint(parseValue)) + `"`, true
+		var parseBuilder strings.Builder
+		parseBuilder.Grow(len(parseName) + 16)
+		parseBuilder.WriteString(parseName)
+		parseBuilder.WriteString(`="`)
+		if !writeSSRScalar(&parseBuilder, parseValue) {
+			writeSerializedEscapedString(&parseBuilder, fmt.Sprint(parseValue))
+		}
+		parseBuilder.WriteByte('"')
+		return parseBuilder.String(), true
 	}
 }
 
@@ -886,15 +965,25 @@ func serializeStyleMap(parseStyles map[string]string) string {
 	}
 	slices.Sort(parseKeys)
 
-	parseParts := make([]string, 0, len(parseKeys))
+	var parseBuilder strings.Builder
+	parseFirst := true
 	for _, parseKey2 := range parseKeys {
+		parseVal := parseStyles[parseKey2]
 		parseName, parseOK := formatSSRStyleName(parseKey2)
-		if !parseOK || !isSafeSSRStyleValue(parseStyles[parseKey2]) {
+		if !parseOK || !isSafeSSRStyleValue(parseVal) {
 			continue
 		}
-		parseParts = append(parseParts, parseName+":"+parseStyles[parseKey2])
+		if parseFirst {
+			parseBuilder.Grow(len(parseKeys) * 24)
+			parseFirst = false
+		} else {
+			parseBuilder.WriteByte(';')
+		}
+		parseBuilder.WriteString(parseName)
+		parseBuilder.WriteByte(':')
+		parseBuilder.WriteString(parseVal)
 	}
-	return strings.Join(parseParts, ";")
+	return parseBuilder.String()
 }
 
 // formatSSRStyleName converts a style key to its CSS property name and reports
@@ -903,13 +992,18 @@ func formatSSRStyleName(parseKey string) (string, bool) {
 	if parseKey == "" {
 		return "", false
 	}
+	parseHasUpper := false
 	for parseIdx := 0; parseIdx < len(parseKey); parseIdx++ {
 		parseC := parseKey[parseIdx]
-		if (parseC < 'a' || parseC > 'z') && (parseC < 'A' || parseC > 'Z') && (parseC < '0' || parseC > '9') && parseC != '-' && parseC != '_' {
+		if parseC >= 'A' && parseC <= 'Z' {
+			parseHasUpper = true
+			continue
+		}
+		if (parseC < 'a' || parseC > 'z') && (parseC < '0' || parseC > '9') && parseC != '-' && parseC != '_' {
 			return "", false
 		}
 	}
-	if strings.HasPrefix(parseKey, "--") {
+	if !parseHasUpper || strings.HasPrefix(parseKey, "--") {
 		return parseKey, true
 	}
 	var parseBuilder strings.Builder

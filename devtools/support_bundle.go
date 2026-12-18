@@ -1,10 +1,11 @@
 package devtools
 
 import (
-	"encoding/json"
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/monstercameron/GoWebComponents/v8/internal/jsoncodec"
 )
 
 const (
@@ -25,7 +26,9 @@ var supportInlineSecretPatterns = []*regexp.Regexp{
 
 // CaptureSupportDiagnosticBundle captures one redacted support-safe debugging bundle from the current snapshot.
 func CaptureSupportDiagnosticBundle(parseLabel string) SupportDiagnosticBundle {
-	return SanitizeBugCaptureBundleForSupport(CaptureBugBundle(parseLabel))
+	bundle := SanitizeBugCaptureBundleForSupport(CaptureBugBundle(parseLabel))
+	bundle.RuntimeHealth = CaptureRuntimeHealth()
+	return bundle
 }
 
 // SanitizeBugCaptureBundleForSupport converts one local debugging bundle into one support-safe artifact.
@@ -51,9 +54,9 @@ func SanitizeBugCaptureBundleForSupport(parseBundle BugCaptureBundle) SupportDia
 	return parseSupport
 }
 
-// ExportSupportDiagnosticBundleJSON serializes one redacted support-safe bundle into stable JSON.
+// ExportSupportDiagnosticBundleJSON serializes one redacted support-safe bundle into stable, deterministic JSON.
 func ExportSupportDiagnosticBundleJSON(parseBundle BugCaptureBundle) ([]byte, error) {
-	return json.Marshal(SanitizeBugCaptureBundleForSupport(parseBundle))
+	return jsoncodec.MarshalDeterministic(SanitizeBugCaptureBundleForSupport(parseBundle))
 }
 
 // ImportSupportDiagnosticBundleJSON deserializes one support-safe bundle from JSON.
@@ -62,7 +65,7 @@ func ImportSupportDiagnosticBundleJSON(parseData []byte) (SupportDiagnosticBundl
 		return SupportDiagnosticBundle{}, nil
 	}
 	var parseBundle SupportDiagnosticBundle
-	if parseErr := json.Unmarshal(parseData, &parseBundle); parseErr != nil {
+	if parseErr := jsoncodec.UnmarshalCompat(parseData, &parseBundle); parseErr != nil {
 		return SupportDiagnosticBundle{}, parseErr
 	}
 	if parseBundle.Version == 0 {

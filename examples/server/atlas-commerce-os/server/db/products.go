@@ -104,6 +104,9 @@ func (parseS *Store) ProductAdminList(parseCtx context.Context, parseQuery Produ
 		}
 		parseItems = append(parseItems, parseItem)
 	}
+	if err := parseRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate product admin list: %w", err)
+	}
 	sortProductAdminItems(parseItems, parseQuery.Sort)
 	return parseItems, nil
 }

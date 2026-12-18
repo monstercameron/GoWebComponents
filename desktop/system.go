@@ -335,7 +335,7 @@ func validateFileManagerPath(parseValue string) error {
 		return errors.New("file manager path must be an absolute local Windows path")
 	}
 	parsePath := strings.ReplaceAll(parseValue[3:], `\`, "/")
-	for _, parseSegment := range strings.Split(parsePath, "/") {
+	for parseSegment := range strings.SplitSeq(parsePath, "/") {
 		if parseSegment == "." || parseSegment == ".." {
 			return errors.New("file manager path traversal is not allowed")
 		}

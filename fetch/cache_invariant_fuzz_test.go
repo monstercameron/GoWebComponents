@@ -22,9 +22,9 @@ func TestCachedResourceConcurrentInvariants(parseT *testing.T) {
 	installFetchTestHookContext(parseT)
 
 	const parseKey = "invariant-fuzz"
-	var parseLoads int32
+	var parseLoads atomic.Int32
 	parseLoader := func(parseCtx context.Context) (string, error) {
-		atomic.AddInt32(&parseLoads, 1)
+		parseLoads.Add(1)
 		return "loaded", nil
 	}
 
@@ -90,7 +90,7 @@ func TestCachedResourceConcurrentInvariants(parseT *testing.T) {
 	if parseErr != nil || !parseValid(parseFinal) || parseFinal == "" {
 		parseT.Fatalf("final LoadCached wedged or invalid: value=%q err=%v", parseFinal, parseErr)
 	}
-	if atomic.LoadInt32(&parseLoads) == 0 {
+	if parseLoads.Load() == 0 {
 		parseT.Fatal("loader never ran — test exercised nothing")
 	}
 }

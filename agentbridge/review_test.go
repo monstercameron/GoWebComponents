@@ -3,7 +3,6 @@ package agentbridge
 import (
 	"encoding/json"
 	"io"
-	goruntime "runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/monstercameron/GoWebComponents/v8/internal/platform/mockdom"
 	"github.com/monstercameron/GoWebComponents/v8/internal/runtime"
+	asynctest "github.com/monstercameron/GoWebComponents/v8/testkit/async"
 )
 
 // TestRenderBuildElementDropsObfuscatedAndSecondaryUnsafeURLs pins that the
@@ -140,53 +140,52 @@ func (parseS *writeRecordingSocket) Close() error {
 // contract allows one writer) and that a queued backlog is flushed before any
 // live event.
 func TestSendEventSerializesWritesAndKeepsBacklogOrder(parseT *testing.T) {
-	parseClient := NewBridgeClient("app", "build")
-	for parseI := 0; parseI < 10; parseI++ {
-		if parseErr := parseClient.SendEvent("", "queued", json.RawMessage(`{}`)); parseErr != nil {
-			parseT.Fatalf("queue event: %v", parseErr)
+	asynctest.NoGoroutineLeaks(parseT)
+	client := NewBridgeClient("app", "build")
+	for i := 0; i < 10; i++ {
+		if err := client.SendEvent("", "queued", json.RawMessage(`{}`)); err != nil {
+			parseT.Fatalf("queue event: %v", err)
 		}
 	}
-	parseSock := newWriteRecordingSocket()
-	parseDone := make(chan struct{})
+	sock := newWriteRecordingSocket()
+	done := make(chan struct{})
 	go func() {
-		parseClient.RunLoop(parseSock)
-		close(parseDone)
+		client.RunLoop(sock)
+		close(done)
 	}()
 
-	var parseWG sync.WaitGroup
-	for parseI := 0; parseI < 8; parseI++ {
-		parseWG.Add(1)
-		go func() {
-			defer parseWG.Done()
-			for parseJ := 0; parseJ < 20; parseJ++ {
-				_ = parseClient.SendEvent("", "live", json.RawMessage(`{}`))
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 20 {
+				_ = client.SendEvent("", "live", json.RawMessage(`{}`))
 			}
-		}()
+		})
 	}
-	parseWG.Wait()
+	wg.Wait()
 	// Give the loop time to finish flushing, then close it.
 	time.Sleep(100 * time.Millisecond)
-	_ = parseSock.Close()
-	<-parseDone
+	_ = sock.Close()
+	<-done
 
-	if parseSock.overlapped.Load() {
+	if sock.overlapped.Load() {
 		parseT.Fatal("WriteFrame was called concurrently from SendEvent and RunLoop")
 	}
-	parseSock.mu.Lock()
-	defer parseSock.mu.Unlock()
-	parseSeenLive := false
-	for _, parseFrame := range parseSock.frames {
-		parseEnv, parseErr := ParseEnvelope(parseFrame)
-		if parseErr != nil {
-			parseT.Fatalf("bad frame %q: %v", parseFrame, parseErr)
+	sock.mu.Lock()
+	defer sock.mu.Unlock()
+	seenLive := false
+	for _, frame := range sock.frames {
+		env, err := ParseEnvelope(frame)
+		if err != nil {
+			parseT.Fatalf("bad frame %q: %v", frame, err)
 		}
-		if parseEnv.Kind != KindEvent {
+		if env.Kind != KindEvent {
 			continue
 		}
-		if parseEnv.Name == "live" {
-			parseSeenLive = true
+		if env.Name == "live" {
+			seenLive = true
 		}
-		if parseEnv.Name == "queued" && parseSeenLive {
+		if env.Name == "queued" && seenLive {
 			parseT.Fatal("a queued backlog event was delivered after a live event")
 		}
 	}
@@ -195,30 +194,24 @@ func TestSendEventSerializesWritesAndKeepsBacklogOrder(parseT *testing.T) {
 // TestRunLoopLeavesNoGoroutinesAfterSocketCloses pins that a finished loop
 // releases everything it started, including after events were queued.
 func TestRunLoopLeavesNoGoroutinesAfterSocketCloses(parseT *testing.T) {
-	goruntime.GC()
-	parseBefore := goruntime.NumGoroutine()
-	for parseI := 0; parseI < 20; parseI++ {
-		parseClient := NewBridgeClient("app", "build")
-		_ = parseClient.SendEvent("", "queued", json.RawMessage(`{}`))
-		parseSock := newWriteRecordingSocket()
-		parseDone := make(chan struct{})
-		go func() {
-			parseClient.RunLoop(parseSock)
-			close(parseDone)
-		}()
-		time.Sleep(time.Millisecond)
-		_ = parseSock.Close()
-		select {
-		case <-parseDone:
-		case <-time.After(2 * time.Second):
-			parseT.Fatal("RunLoop did not return after the socket closed")
+	asynctest.NoGoroutineLeaks(parseT)
+	asynctest.Bubble(parseT, func(s *asynctest.BubbleScope) {
+		for range 20 {
+			client := NewBridgeClient("app", "build")
+			_ = client.SendEvent("", "queued", json.RawMessage(`{}`))
+			sock := newWriteRecordingSocket()
+			done := make(chan struct{})
+			go func() {
+				client.RunLoop(sock)
+				close(done)
+			}()
+			s.Advance(time.Millisecond)
+			_ = sock.Close()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				s.T.Fatal("RunLoop did not return after the socket closed")
+			}
 		}
-	}
-	parseDeadline := time.Now().Add(2 * time.Second)
-	for goruntime.NumGoroutine() > parseBefore && time.Now().Before(parseDeadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if parseAfter := goruntime.NumGoroutine(); parseAfter > parseBefore {
-		parseT.Fatalf("goroutines grew from %d to %d across 20 closed loops", parseBefore, parseAfter)
-	}
+	})
 }

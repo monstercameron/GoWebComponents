@@ -234,11 +234,11 @@ func Transition(property TransitionProperty, duration Duration, easing Easing) R
 // cannot reach inside the `transition` shorthand's single value. Prefer Transition
 // unless you specifically need that.
 func TransitionLonghands(property TransitionProperty, duration Duration, easing Easing) Rule {
-	return Rule{decls: []declaration{
-		{"transition-property", string(property)},
-		{"transition-duration", string(duration)},
-		{"transition-timing-function", string(easing)},
-	}}
+	return buildDeclsRule(
+		declaration{"transition-property", string(property)},
+		declaration{"transition-duration", string(duration)},
+		declaration{"transition-timing-function", string(easing)},
+	)
 }
 
 // TransitionDuration sets transition-duration on its own — the typed path for a

@@ -28,10 +28,10 @@ func Inset(v Length) Rule { return decl("inset", string(v)) }
 // `inset-inline`/`inset-block` so they do not flip under a right-to-left writing mode
 // — matching PaddingX/MarginX, which are physical too.
 func InsetX(v Length) Rule {
-	return Rule{decls: []declaration{{"left", string(v)}, {"right", string(v)}}}
+	return buildDeclsRule(declaration{"left", string(v)}, declaration{"right", string(v)})
 }
 func InsetY(v Length) Rule {
-	return Rule{decls: []declaration{{"top", string(v)}, {"bottom", string(v)}}}
+	return buildDeclsRule(declaration{"top", string(v)}, declaration{"bottom", string(v)})
 }
 
 // ZIndex sets the stacking order. It takes an int, not a Length, because z-index is

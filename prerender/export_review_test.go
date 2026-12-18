@@ -3,6 +3,7 @@ package prerender
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -65,5 +66,75 @@ func TestExportKeepsEveryOutputInsideOutputDir(parseT *testing.T) {
 		if !strings.HasPrefix(filepath.Clean(parseFile)+string(filepath.Separator), parseBase) {
 			parseT.Errorf("file %q escapes %q", parseFile, parseOutputDir)
 		}
+	}
+}
+
+// TestExportRejectsSymlinkEscape verifies os.OpenRoot containment blocks symlink
+// escapes inside outputDir while preserving normal exports and '..' rejection.
+func TestExportRejectsSymlinkEscape(t *testing.T) {
+	baseDir := t.TempDir()
+	outputDir := filepath.Join(baseDir, "out")
+	outsideDir := filepath.Join(baseDir, "outside")
+	if err := os.MkdirAll(outputDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Normal exports and '..' traversal rejection must always run regardless of
+	// symlink privileges.
+	summary, err := Export(outputDir, []Route{{
+		Path: "/safe",
+		Build: func(Target) (RouteOutput, error) {
+			return RouteOutput{HTML: "<html>safe</html>"}, nil
+		},
+	}})
+	if err != nil {
+		t.Fatalf("normal export failed: %v", err)
+	}
+	if len(summary.HTMLFiles) != 1 {
+		t.Fatalf("expected 1 exported HTML file, got %d", len(summary.HTMLFiles))
+	}
+
+	if _, err := Export(outputDir, []Route{{
+		Path: "/docs/../outside",
+		Build: func(Target) (RouteOutput, error) {
+			return RouteOutput{HTML: "<html>blocked</html>"}, nil
+		},
+	}}); err == nil || !strings.Contains(err.Error(), "'..'") {
+		t.Fatalf("expected '..' traversal rejection, got %v", err)
+	}
+
+	// Verify os.OpenRoot rejects relative '..' writes directly even if
+	// normalizeRoutePath were bypassed.
+	root, err := os.OpenRoot(outputDir)
+	if err != nil {
+		t.Fatalf("open root: %v", err)
+	}
+	defer func() { _ = root.Close() }()
+	if err := writeRootFile(root, "../escape/index.html", []byte("<html>blocked</html>")); err == nil {
+		t.Fatal("expected os.Root to reject '..' relative path")
+	}
+
+	symlinkPath := filepath.Join(outputDir, "escape")
+	if err := os.Symlink(outsideDir, symlinkPath); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink creation unavailable without privilege on Windows: %v", err)
+		}
+		t.Fatalf("create symlink: %v", err)
+	}
+
+	_, err = Export(outputDir, []Route{{
+		Path: "/escape",
+		Build: func(Target) (RouteOutput, error) {
+			return RouteOutput{HTML: "<html>escaped</html>"}, nil
+		},
+	}})
+	if err == nil {
+		t.Fatal("expected symlink escape to be rejected by os.OpenRoot")
+	}
+	if _, statErr := os.Stat(filepath.Join(outsideDir, "index.html")); !os.IsNotExist(statErr) {
+		t.Fatalf("symlink escape wrote outside outputDir (statErr=%v)", statErr)
 	}
 }

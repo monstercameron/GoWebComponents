@@ -72,3 +72,34 @@ func TestServerOnlyNativeFallsBackToPlaceholderWithoutRender(parseT *testing.T) 
 		parseT.Fatalf("placeholder did not render: %s", parseHTML)
 	}
 }
+
+func TestMarshalUnmarshalManifestDeterministicAndStrict(t *testing.T) {
+	manifest := Manifest{
+		Components: []Descriptor{{
+			ID:    "pricing",
+			Name:  "PricingTable",
+			Props: map[string]string{"z": "last", "a": "first"},
+		}},
+	}
+	encoded1, err := MarshalManifest(manifest)
+	if err != nil {
+		t.Fatalf("MarshalManifest() error = %v", err)
+	}
+	encoded2, err := MarshalManifest(manifest)
+	if err != nil {
+		t.Fatalf("MarshalManifest() second call error = %v", err)
+	}
+	if string(encoded1) != string(encoded2) {
+		t.Fatalf("expected deterministic JSON output, got %q vs %q", encoded1, encoded2)
+	}
+	decoded, err := UnmarshalManifest(encoded1)
+	if err != nil {
+		t.Fatalf("UnmarshalManifest() error = %v", err)
+	}
+	if len(decoded.Components) != 1 || decoded.Components[0].Props["a"] != "first" {
+		t.Fatalf("unexpected decoded manifest: %#v", decoded)
+	}
+	if _, err := UnmarshalManifest([]byte(`{"components":[],"rogue":true}`)); err == nil {
+		t.Fatal("expected UnmarshalManifest to reject unknown field")
+	}
+}

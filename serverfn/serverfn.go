@@ -24,19 +24,32 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/monstercameron/GoWebComponents/v8/internal/errcode"
+	"github.com/monstercameron/GoWebComponents/v8/internal/jsoncodec"
+	"github.com/monstercameron/GoWebComponents/v8/internal/telemetryredaction"
 )
 
-// maxErrorBodyBytes caps how much of a failed server-function response Call reads.
-const maxErrorBodyBytes = 1 << 20
+const (
+	// maxErrorBodyBytes caps how much of a failed server-function response Call reads.
+	maxErrorBodyBytes = 1 << 20
+	// defaultMaxRequestBytes caps request bodies when no custom limit is set.
+	defaultMaxRequestBytes int64 = 10 << 20
+	// maxResponseBodyBytes caps how much of a 200 OK response Call reads by default.
+	maxResponseBodyBytes int64 = 10 << 20
+)
 
 // RoutePrefix is the URL path prefix every server function is served under.
 const RoutePrefix = "/_gwc/fn/"
 
 // Endpoint returns the URL path a server function with the given name is served at.
-func Endpoint(parseName string) string {
-	return RoutePrefix + parseName
+func Endpoint(name string) string {
+	return RoutePrefix + name
 }
 
 var (
@@ -45,17 +58,18 @@ var (
 	httpClient    = http.DefaultClient
 	// maxRequestBytes caps the request body Handle will read. Server functions
 	// are the trust boundary — request bodies are attacker-controlled — so an
-	// uncapped io.ReadAll is a trivial memory-exhaustion DoS. Configurable via
-	// SetMaxRequestBytes; default 10 MiB.
-	maxRequestBytes int64 = 10 << 20
+	// uncapped read is a trivial memory-exhaustion DoS. Configurable via
+	// SetMaxRequestBytes or WithMaxRequestBytes; default 10 MiB.
+	maxRequestBytes = defaultMaxRequestBytes
 	// csrfProtection, when true (the default), makes Handle require a JSON
-	// Content-Type and reject browser-flagged cross-site requests. See
-	// SetCSRFProtection for the rationale.
-	csrfProtection = true
+	// Content-Type and enforce http.CrossOriginProtection checks.
+	csrfProtection        = true
+	crossOriginProtection = http.NewCrossOriginProtection()
+	requestTimeout        time.Duration
 )
 
-// errorLoggerMu guards errorLogger independently of configMu so logging a server
-// error never contends with request-path config reads.
+// errorLoggerMu guards errorLogger and contextErrorLogger independently of configMu
+// so logging a server error never contends with request-path config reads.
 var (
 	errorLoggerMu sync.RWMutex
 	// errorLogger receives the REAL (un-sanitized) error behind every 5xx — the
@@ -64,53 +78,68 @@ var (
 	// "internal server error". Defaults to a stderr line; set to nil to silence,
 	// or override to route into a structured logger. The name is the server
 	// function's registered name.
-	errorLogger = func(parseName string, parseErr error) {
-		fmt.Fprintf(os.Stderr, "serverfn: %s failed: %v\n", parseName, parseErr)
+	errorLogger = func(name string, err error) {
+		fmt.Fprintf(os.Stderr, "serverfn: %s failed: %v\n", name, err)
 	}
+	contextErrorLogger func(ctx context.Context, name string, err error, stack []byte)
 )
 
 // SetErrorLogger overrides the sink for the real server-side error behind a 5xx.
 // Passing nil disables server-side error logging (the client still only sees a
 // generic message). Enterprise deployments should route this into their logger.
-func SetErrorLogger(parseLogger func(parseName string, parseErr error)) {
+func SetErrorLogger(logger func(name string, err error)) {
 	errorLoggerMu.Lock()
 	defer errorLoggerMu.Unlock()
-	errorLogger = parseLogger
+	errorLogger = logger
+	contextErrorLogger = nil
+}
+
+// SetContextErrorLogger overrides the context-aware sink for server-side errors
+// and recovered panics. When installed, it receives the request context, function
+// name, error (redacted on panic), and stack trace (non-nil on panic). Passing
+// nil disables server-side error logging.
+func SetContextErrorLogger(logger func(ctx context.Context, name string, err error, stack []byte)) {
+	errorLoggerMu.Lock()
+	defer errorLoggerMu.Unlock()
+	contextErrorLogger = logger
+	if logger == nil {
+		errorLogger = nil
+	}
 }
 
 // logServerError surfaces the real error to the configured sink (if any).
-func logServerError(parseName string, parseErr error) {
+func logServerError(name string, err error) {
+	logServerErrorWithContext(context.Background(), name, err, nil)
+}
+
+// logServerErrorWithContext surfaces a 5xx error or recovered panic to the configured logger.
+func logServerErrorWithContext(ctx context.Context, name string, err error, stack []byte) {
 	errorLoggerMu.RLock()
-	parseLogger := errorLogger
+	ctxLogger := contextErrorLogger
+	legacyLogger := errorLogger
 	errorLoggerMu.RUnlock()
-	if parseLogger != nil {
-		parseLogger(parseName, parseErr)
+	if ctxLogger != nil {
+		ctxLogger(ctx, name, err, stack)
+		return
+	}
+	if legacyLogger != nil {
+		legacyLogger(name, err)
 	}
 }
 
 // SetCSRFProtection toggles Handle's cross-site-request defenses (default on).
 //
 // When enabled, Handle requires the request's Content-Type to be application/json
-// and rejects any request a browser has flagged (via Sec-Fetch-Site) as
-// cross-site. This is the package's CSRF defense:
-//
-//   - application/json is NOT a CORS-safelisted Content-Type, so a cross-origin
-//     browser request carrying it forces a CORS preflight, which an attacker's
-//     forged page cannot satisfy for a cookie-authenticated victim; and an HTML
-//     <form> — which can only send the three safelisted content types — cannot
-//     forge a call at all.
-//   - Sec-Fetch-Site is a browser-set, JS-unspoofable request header; when it is
-//     present and reports "cross-site" the request is rejected outright. It is
-//     absent for non-browser clients, so this never rejects a legitimate
-//     server-to-server or curl caller.
+// and validates requests with http.CrossOriginProtection (checking Sec-Fetch-Site
+// and Origin vs Host against trusted origins).
 //
 // The generated client always sends application/json, so this is transparent to
 // generated code. Disable ONLY if you must accept raw non-JSON callers and have
 // another CSRF defense in place.
-func SetCSRFProtection(parseEnabled bool) {
+func SetCSRFProtection(enabled bool) {
 	configMu.Lock()
 	defer configMu.Unlock()
-	csrfProtection = parseEnabled
+	csrfProtection = enabled
 }
 
 func currentCSRFProtection() bool {
@@ -119,16 +148,29 @@ func currentCSRFProtection() bool {
 	return csrfProtection
 }
 
+// AddTrustedOrigin allows cross-origin requests whose Origin header matches origin
+// (of the form "scheme://host[:port]") on the default CSRF protection used by
+// Handle and Handler.
+func AddTrustedOrigin(origin string) error {
+	return currentCrossOriginProtection().AddTrustedOrigin(origin)
+}
+
+func currentCrossOriginProtection() *http.CrossOriginProtection {
+	configMu.RLock()
+	defer configMu.RUnlock()
+	return crossOriginProtection
+}
+
 // SetMaxRequestBytes sets the maximum server-function request body size in bytes.
 // A non-positive value restores the 10 MiB default. Applies to subsequently
 // served requests.
-func SetMaxRequestBytes(parseLimit int64) {
+func SetMaxRequestBytes(limit int64) {
 	configMu.Lock()
 	defer configMu.Unlock()
-	if parseLimit <= 0 {
-		parseLimit = 10 << 20
+	if limit <= 0 {
+		limit = defaultMaxRequestBytes
 	}
-	maxRequestBytes = parseLimit
+	maxRequestBytes = limit
 }
 
 func currentMaxRequestBytes() int64 {
@@ -137,24 +179,42 @@ func currentMaxRequestBytes() int64 {
 	return maxRequestBytes
 }
 
+// SetRequestTimeout sets the default per-request timeout applied to the context
+// passed into server functions. A non-positive duration disables the default
+// timeout.
+func SetRequestTimeout(d time.Duration) {
+	configMu.Lock()
+	defer configMu.Unlock()
+	if d < 0 {
+		d = 0
+	}
+	requestTimeout = d
+}
+
+func currentRequestTimeout() time.Duration {
+	configMu.RLock()
+	defer configMu.RUnlock()
+	return requestTimeout
+}
+
 // Configure sets the base URL the client uses to reach server functions (e.g. an httptest
 // server URL in tests, or an absolute origin for a cross-origin API). An empty base URL —
 // the default — targets the same origin, which is what a browser-hosted app wants.
-func Configure(parseBaseURL string) {
+func Configure(baseURL string) {
 	configMu.Lock()
 	defer configMu.Unlock()
-	clientBaseURL = parseBaseURL
+	clientBaseURL = baseURL
 }
 
 // SetClient overrides the *http.Client used by Call (for custom timeouts, auth transports,
 // or a test double). Passing nil restores http.DefaultClient.
-func SetClient(parseClient *http.Client) {
+func SetClient(client *http.Client) {
 	configMu.Lock()
 	defer configMu.Unlock()
-	if parseClient == nil {
-		parseClient = http.DefaultClient
+	if client == nil {
+		client = http.DefaultClient
 	}
-	httpClient = parseClient
+	httpClient = client
 }
 
 func currentClient() (*http.Client, string) {
@@ -256,127 +316,511 @@ func statusForError(parseErr error) (int, string) {
 	return http.StatusInternalServerError, "internal server error"
 }
 
+// Middleware wraps an http.Handler to apply cross-cutting request/response logic.
+type Middleware func(http.Handler) http.Handler
+
+type handlerConfig struct {
+	middlewares              []Middleware
+	hasMaxRequestBytes       bool
+	maxRequestBytes          int64
+	hasTimeout               bool
+	timeout                  time.Duration
+	rejectUnknownMembers     bool
+	hasCSRF                  bool
+	isCSRFEnabled            bool
+	trustedOrigins           []string
+	crossOriginProtection    *http.CrossOriginProtection
+	hasCrossOriginProtection bool
+}
+
+// HandlerOption configures a server-function http.Handler created by Handler.
+type HandlerOption func(*handlerConfig)
+
+// WithMiddleware wraps the server function handler with one or more Middleware
+// values. Middlewares execute in the order provided (first is outermost).
+func WithMiddleware(middlewares ...Middleware) HandlerOption {
+	return func(cfg *handlerConfig) {
+		for _, mw := range middlewares {
+			if mw != nil {
+				cfg.middlewares = append(cfg.middlewares, mw)
+			}
+		}
+	}
+}
+
+// WithMaxRequestBytes sets the maximum request body size in bytes for this
+// handler. A non-positive value restores the 10 MiB default.
+func WithMaxRequestBytes(limit int64) HandlerOption {
+	return func(cfg *handlerConfig) {
+		if limit <= 0 {
+			limit = defaultMaxRequestBytes
+		}
+		cfg.hasMaxRequestBytes = true
+		cfg.maxRequestBytes = limit
+	}
+}
+
+// WithTimeout sets the per-request context timeout for this handler. A
+// non-positive duration disables the timeout for this handler even if a global
+// timeout was configured with SetRequestTimeout.
+func WithTimeout(d time.Duration) HandlerOption {
+	return func(cfg *handlerConfig) {
+		if d < 0 {
+			d = 0
+		}
+		cfg.hasTimeout = true
+		cfg.timeout = d
+	}
+}
+
+// WithRejectUnknownMembers controls whether request JSON decoding rejects object
+// members that do not map to fields on Req. Defaults to true.
+func WithRejectUnknownMembers(reject bool) HandlerOption {
+	return func(cfg *handlerConfig) {
+		cfg.rejectUnknownMembers = reject
+	}
+}
+
+// WithCSRF enables or disables CSRF checks (JSON Content-Type and
+// http.CrossOriginProtection) for this handler.
+func WithCSRF(enabled bool) HandlerOption {
+	return func(cfg *handlerConfig) {
+		cfg.hasCSRF = true
+		cfg.isCSRFEnabled = enabled
+	}
+}
+
+// WithTrustedOrigins adds trusted origins (of the form "scheme://host[:port]")
+// to this handler's CrossOriginProtection policy. Invalid origins cause Handler
+// to panic at registration time.
+func WithTrustedOrigins(origins ...string) HandlerOption {
+	return func(cfg *handlerConfig) {
+		cfg.trustedOrigins = append(cfg.trustedOrigins, origins...)
+	}
+}
+
+// WithCrossOriginProtection overrides the *http.CrossOriginProtection instance
+// used by this handler when CSRF protection is enabled.
+func WithCrossOriginProtection(protection *http.CrossOriginProtection) HandlerOption {
+	return func(cfg *handlerConfig) {
+		cfg.crossOriginProtection = protection
+		cfg.hasCrossOriginProtection = true
+	}
+}
+
+// Handler builds an http.Handler for the server function fn without mutating
+// global mux or configuration state. It enforces POST, CSRF protection (JSON
+// Content-Type + http.CrossOriginProtection), bounded streaming JSON v2
+// request decoding, optional request timeout, panic recovery, and response
+// encoding.
+func Handler[Req, Resp any](name string, fn func(context.Context, Req) (Resp, error), opts ...HandlerOption) http.Handler {
+	cfg := handlerConfig{
+		rejectUnknownMembers: true,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	if len(cfg.trustedOrigins) > 0 {
+		if cfg.crossOriginProtection == nil {
+			cfg.crossOriginProtection = http.NewCrossOriginProtection()
+		}
+		for _, origin := range cfg.trustedOrigins {
+			if err := cfg.crossOriginProtection.AddTrustedOrigin(origin); err != nil {
+				panic(errcode.New(errcode.FrameworkUsage, fmt.Sprintf("serverfn: trusted origin %q: %v", origin, err), err))
+			}
+		}
+	}
+
+	core := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Registered before the recover defer so it runs after it and sees the
+		// 500 and error recorded for a recovered panic.
+		span := beginServerSpan(&w, &r, name)
+		defer span.end()
+
+		// A server function is arbitrary user code invoked with attacker-shaped
+		// input; a nil-deref/index panic inside it would otherwise reset the
+		// connection with no clean error. Recover into a generic 500 so every
+		// failure has a uniform JSON surface and the process/connection is not disturbed.
+		defer func() {
+			if rec := recover(); rec != nil {
+				stack := debug.Stack()
+				err := sanitizePanicError(rec)
+				span.noteError(err)
+				logServerErrorWithContext(r.Context(), name, err, stack)
+				writeError(w, http.StatusInternalServerError, "internal server error")
+			}
+		}()
+
+		if r.Method != http.MethodPost {
+			writeError(w, http.StatusMethodNotAllowed, "server functions require POST")
+			return
+		}
+
+		// CSRF defense: require a JSON Content-Type and validate with
+		// http.CrossOriginProtection before reading the body.
+		isCSRF := currentCSRFProtection()
+		if cfg.hasCSRF {
+			isCSRF = cfg.isCSRFEnabled
+		}
+		if isCSRF {
+			if !isJSONContentType(r.Header.Get("Content-Type")) {
+				writeError(w, http.StatusUnsupportedMediaType, "server functions require Content-Type: application/json")
+				return
+			}
+			protection := cfg.crossOriginProtection
+			if protection == nil {
+				protection = currentCrossOriginProtection()
+			}
+			if err := protection.Check(r); err != nil {
+				writeError(w, http.StatusForbidden, "cross-site request rejected")
+				return
+			}
+		}
+
+		maxBytes := currentMaxRequestBytes()
+		if cfg.hasMaxRequestBytes {
+			maxBytes = cfg.maxRequestBytes
+		}
+		body := r.Body
+		if body == nil {
+			body = http.NoBody
+		}
+		// Cap the body at the trust boundary; MaxBytesReader also aborts chunked streams.
+		r.Body = http.MaxBytesReader(w, body, maxBytes)
+
+		var req Req
+		if _, err := jsoncodec.UnmarshalSingleStream(r.Body, &req, cfg.rejectUnknownMembers); err != nil {
+			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+				writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+				return
+			}
+			writeError(w, http.StatusBadRequest, "invalid request body")
+			return
+		}
+
+		timeout := currentRequestTimeout()
+		if cfg.hasTimeout {
+			timeout = cfg.timeout
+		}
+		resp, err := invokeServerFn(r.Context(), timeout, fn, req)
+		if err != nil {
+			span.noteError(err)
+			status, message := statusForError(err)
+			// A 5xx means either a plain (message-suppressed) error or an explicit
+			// server-fault StatusError: log the real error so it is not lost.
+			if status >= http.StatusInternalServerError {
+				logServerErrorWithContext(r.Context(), name, err, nil)
+			}
+			writeError(w, status, message)
+			return
+		}
+
+		// Marshal BEFORE writing: json.Encoder writes the header implicitly on its
+		// first byte, so a marshal failure mid-stream would leave a misleading
+		// empty 200. Buffer first so an encode error becomes a real 500.
+		out, marshalErr := json.Marshal(resp)
+		if marshalErr != nil {
+			span.noteError(marshalErr)
+			logServerErrorWithContext(r.Context(), name, errcode.New(errcode.FrameworkUsage, "encode response", marshalErr), nil)
+			writeError(w, http.StatusInternalServerError, "encode response")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(out)
+	})
+
+	var handler http.Handler = core
+	for _, v := range slices.Backward(cfg.middlewares) {
+		handler = v(handler)
+	}
+	return handler
+}
+
+// invokeServerFn runs fn with an optional per-request timeout, cancelling the
+// derived context as soon as fn returns or panics.
+func invokeServerFn[Req, Resp any](ctx context.Context, timeout time.Duration, fn func(context.Context, Req) (Resp, error), req Req) (Resp, error) {
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	return fn(ctx, req)
+}
+
 // Handle registers fn as a JSON POST endpoint at Endpoint(name) on mux. It decodes the
 // request body into Req, invokes fn with the request's context, and writes fn's Resp as
 // JSON (200) or, on error, a {"error":...} body with a 4xx/5xx status. A non-POST method
 // is rejected with 405 and a malformed body with 400.
-func Handle[Req, Resp any](parseMux *http.ServeMux, parseName string, parseFn func(context.Context, Req) (Resp, error)) {
-	parseMux.HandleFunc(Endpoint(parseName), func(parseW http.ResponseWriter, parseR *http.Request) {
-		// Registered before the recover defer so it runs after it and sees the
-		// 500 a recovered panic writes. A no-op unless a span hook is installed.
-		parseSpan := beginServerSpan(&parseW, &parseR, parseName)
-		defer parseSpan.end()
-		// A server function is arbitrary user code invoked with attacker-shaped
-		// input; a nil-deref/index panic inside it (e.g. an omitted optional
-		// field left as a nil slice) would otherwise reset the connection with no
-		// clean error. Recover into a generic 500 so every failure has a uniform
-		// JSON surface and the process/connection is not disturbed.
-		defer func() {
-			if parseRec := recover(); parseRec != nil {
-				// Keep the real panic value server-side; the client only sees a
-				// generic 500 so a panic message cannot leak internal detail.
-				logServerError(parseName, fmt.Errorf("panic: %v", parseRec))
-				writeError(parseW, http.StatusInternalServerError, "internal server error")
-			}
-		}()
-		if parseR.Method != http.MethodPost {
-			writeError(parseW, http.StatusMethodNotAllowed, "server functions require POST")
+func Handle[Req, Resp any](mux *http.ServeMux, name string, fn func(context.Context, Req) (Resp, error)) {
+	mux.Handle(Endpoint(name), Handler(name, fn))
+}
+
+// Client invokes server functions over HTTP without relying on package-level
+// Configure or SetClient globals.
+type Client struct {
+	baseURL          string
+	httpClient       *http.Client
+	maxResponseBytes int64
+}
+
+type clientConfig struct {
+	baseURL          string
+	httpClient       *http.Client
+	maxResponseBytes int64
+}
+
+// ClientOption configures a Client created by NewClient.
+type ClientOption func(*clientConfig)
+
+// WithBaseURL sets the base URL (e.g. "https://api.example.com" or an httptest
+// server URL) used by a Client. An empty base URL targets the same origin.
+func WithBaseURL(baseURL string) ClientOption {
+	return func(cfg *clientConfig) {
+		cfg.baseURL = strings.TrimRight(baseURL, "/")
+	}
+}
+
+// WithHTTPClient sets the *http.Client used by a Client. Passing nil uses
+// http.DefaultClient.
+func WithHTTPClient(client *http.Client) ClientOption {
+	return func(cfg *clientConfig) {
+		if client == nil {
+			client = http.DefaultClient
+		}
+		cfg.httpClient = client
+	}
+}
+
+// WithMaxResponseBytes caps how many bytes a Client reads from a 200 OK
+// response body. A non-positive value restores the 10 MiB default.
+func WithMaxResponseBytes(limit int64) ClientOption {
+	return func(cfg *clientConfig) {
+		if limit <= 0 {
+			limit = maxResponseBodyBytes
+		}
+		cfg.maxResponseBytes = limit
+	}
+}
+
+// NewClient constructs a Client with the given options, defaulting to same-origin
+// requests, http.DefaultClient, and a 10 MiB response body bound.
+func NewClient(opts ...ClientOption) *Client {
+	cfg := clientConfig{
+		httpClient:       http.DefaultClient,
+		maxResponseBytes: maxResponseBodyBytes,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	return &Client{
+		baseURL:          cfg.baseURL,
+		httpClient:       cfg.httpClient,
+		maxResponseBytes: cfg.maxResponseBytes,
+	}
+}
+
+// Call invokes the named server function over HTTP, encoding req as JSON and
+// decoding a 200 OK response into resp (which should be a non-nil pointer when
+// a response payload is expected).
+func (c *Client) Call(ctx context.Context, name string, req any, resp any) error {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return fmt.Errorf("encode request: %w", err)
+	}
+
+	var httpClient *http.Client
+	var baseURL string
+	maxRespBytes := maxResponseBodyBytes
+	if c != nil {
+		httpClient = c.httpClient
+		baseURL = c.baseURL
+		if c.maxResponseBytes > 0 {
+			maxRespBytes = c.maxResponseBytes
+		}
+	} else {
+		httpClient, baseURL = currentClient()
+	}
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+Endpoint(name), bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("build request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	injectTraceHeaders(ctx, httpReq.Header)
+
+	httpResp, err := httpClient.Do(httpReq)
+	if err != nil {
+		return fmt.Errorf("call %q: %w", name, err)
+	}
+	defer func() {
+		if closeErr := httpResp.Body.Close(); closeErr != nil {
 			return
 		}
-		// CSRF defense (see SetCSRFProtection): require a JSON Content-Type and
-		// reject browser-flagged cross-site requests. Runs before the body is read.
-		if currentCSRFProtection() {
-			if !isJSONContentType(parseR.Header.Get("Content-Type")) {
-				writeError(parseW, http.StatusUnsupportedMediaType, "server functions require Content-Type: application/json")
-				return
-			}
-			if strings.EqualFold(parseR.Header.Get("Sec-Fetch-Site"), "cross-site") {
-				writeError(parseW, http.StatusForbidden, "cross-site request rejected")
-				return
-			}
+	}()
+
+	if httpResp.StatusCode != http.StatusOK {
+		return decodeServerError(httpResp)
+	}
+	if resp != nil {
+		limited := io.LimitReader(httpResp.Body, maxRespBytes)
+		if err := jsoncodec.UnmarshalRead(limited, resp, false); err != nil {
+			return fmt.Errorf("decode response: %w", err)
 		}
-		var parseReq Req
-		// Cap the body: this is the trust boundary, so an uncapped io.ReadAll is a
-		// memory-exhaustion DoS. MaxBytesReader also aborts chunked streams.
-		parseR.Body = http.MaxBytesReader(parseW, parseR.Body, currentMaxRequestBytes())
-		parseBody, parseErr := io.ReadAll(parseR.Body)
-		if parseErr != nil {
-			if _, parseOk := errors.AsType[*http.MaxBytesError](parseErr); parseOk {
-				writeError(parseW, http.StatusRequestEntityTooLarge, "request body too large")
-				return
-			}
-			// Generic message: the read error's text can name Go internals.
-			writeError(parseW, http.StatusBadRequest, "could not read request body")
-			return
-		}
-		// An empty body is a valid zero-value request (a no-argument call).
-		if len(bytes.TrimSpace(parseBody)) > 0 {
-			if parseErr := json.Unmarshal(parseBody, &parseReq); parseErr != nil {
-				// Generic message: a decode error names Go types/fields.
-				writeError(parseW, http.StatusBadRequest, "invalid request body")
-				return
-			}
-		}
-		parseResp, parseErr := parseFn(parseR.Context(), parseReq)
-		if parseErr != nil {
-			parseSpan.noteError(parseErr)
-			parseStatus, parseMessage := statusForError(parseErr)
-			// A 5xx means either a plain (message-suppressed) error or an explicit
-			// server-fault StatusError: log the real error so it is not lost.
-			if parseStatus >= http.StatusInternalServerError {
-				logServerError(parseName, parseErr)
-			}
-			writeError(parseW, parseStatus, parseMessage)
-			return
-		}
-		// Marshal BEFORE writing: json.Encoder writes the header implicitly on its
-		// first byte, so a marshal failure mid-stream would leave a misleading
-		// empty 200. Buffer first so an encode error becomes a real 500.
-		parseOut, parseMarshalErr := json.Marshal(parseResp)
-		if parseMarshalErr != nil {
-			writeError(parseW, http.StatusInternalServerError, "encode response")
-			return
-		}
-		parseW.Header().Set("Content-Type", "application/json")
-		_, _ = parseW.Write(parseOut)
-	})
+	}
+	return nil
+}
+
+// CallWith invokes the named server function using client (or the global client
+// configuration if client is nil) and returns the decoded Resp.
+func CallWith[Req, Resp any](ctx context.Context, client *Client, name string, req Req) (Resp, error) {
+	var resp Resp
+	if err := client.Call(ctx, name, req, &resp); err != nil {
+		return resp, err
+	}
+	return resp, nil
 }
 
 // Call invokes the named server function over HTTP and decodes its typed response. On
 // failure it returns a *ServerError (when the server reported one) or the underlying
 // transport/decoding error. Works identically on the server and in the browser.
-func Call[Req, Resp any](parseCtx context.Context, parseName string, parseReq Req) (Resp, error) {
-	var parseResp Resp
-	parseBody, parseErr := json.Marshal(parseReq)
-	if parseErr != nil {
-		return parseResp, fmt.Errorf("encode request: %w", parseErr)
-	}
+func Call[Req, Resp any](ctx context.Context, name string, req Req) (Resp, error) {
+	return CallWith[Req, Resp](ctx, nil, name, req)
+}
 
-	parseClient, parseBaseURL := currentClient()
-	parseHTTPReq, parseErr := http.NewRequestWithContext(parseCtx, http.MethodPost, parseBaseURL+Endpoint(parseName), bytes.NewReader(parseBody))
-	if parseErr != nil {
-		return parseResp, fmt.Errorf("build request: %w", parseErr)
+// sanitizePanicError builds a redacted error from a recovered panic value so
+// DSNs, credentials, and policy-redacted secrets do not leak into spans or logs.
+func sanitizePanicError(rec any) error {
+	raw := fmt.Sprintf("%v", rec)
+	if redacted, ok := telemetryredaction.Value("serverfn.panic", raw).(string); ok {
+		raw = redacted
 	}
-	parseHTTPReq.Header.Set("Content-Type", "application/json")
-	injectTraceHeaders(parseCtx, parseHTTPReq.Header)
+	raw = redactURLCredentials(raw)
+	raw = redactSecretAssignments(raw)
+	if fieldVal, keep := telemetryredaction.Field("serverfn.panic", "panic", raw); keep {
+		raw = fmt.Sprint(fieldVal)
+	} else {
+		raw = telemetryredaction.RedactedValue
+	}
+	return errcode.New(errcode.RuntimePanic, "panic: "+raw)
+}
 
-	parseHTTPResp, parseErr := parseClient.Do(parseHTTPReq)
-	if parseErr != nil {
-		return parseResp, fmt.Errorf("call %q: %w", parseName, parseErr)
-	}
-	defer func() {
-		if parseCloseErr := parseHTTPResp.Body.Close(); parseCloseErr != nil {
-			return
+// redactURLCredentials masks userinfo ("user:pass@") in URLs/DSNs inside raw.
+func redactURLCredentials(raw string) string {
+	var out strings.Builder
+	remaining := raw
+	for {
+		schemeIdx := strings.Index(remaining, "://")
+		if schemeIdx < 0 {
+			if out.Len() == 0 {
+				return raw
+			}
+			out.WriteString(remaining)
+			return out.String()
 		}
-	}()
+		authStart := schemeIdx + 3
+		authEnd := len(remaining)
+		for i := authStart; i < len(remaining); i++ {
+			switch remaining[i] {
+			case '/', '?', '#', ' ', '\t', '\n', '\r', '"', '\'', ',', ';':
+				authEnd = i
+				goto endAuthority
+			}
+		}
+	endAuthority:
+		authority := remaining[authStart:authEnd]
+		if atIdx := strings.LastIndexByte(authority, '@'); atIdx >= 0 {
+			out.WriteString(remaining[:authStart])
+			out.WriteString(telemetryredaction.RedactedValue)
+			out.WriteString(authority[atIdx:])
+		} else {
+			out.WriteString(remaining[:authEnd])
+		}
+		remaining = remaining[authEnd:]
+	}
+}
 
-	if parseHTTPResp.StatusCode != http.StatusOK {
-		return parseResp, decodeServerError(parseHTTPResp)
+var secretKeyPrefixes = []string{
+	"password",
+	"passwd",
+	"secret",
+	"token",
+	"api_key",
+	"apikey",
+	"access_key",
+	"private_key",
+	"authorization",
+	"credential",
+	"dsn",
+}
+
+// redactSecretAssignments masks key=value or key:value secrets in panic messages.
+func redactSecretAssignments(raw string) string {
+	lower := strings.ToLower(raw)
+	var out strings.Builder
+	pos := 0
+	for pos < len(raw) {
+		matchedKeyLen := 0
+		for _, key := range secretKeyPrefixes {
+			if pos+len(key) < len(raw) && lower[pos:pos+len(key)] == key {
+				if pos > 0 && isIdentifierChar(raw[pos-1]) {
+					continue
+				}
+				sep := raw[pos+len(key)]
+				if sep == '=' || sep == ':' {
+					matchedKeyLen = len(key)
+					break
+				}
+			}
+		}
+		if matchedKeyLen == 0 {
+			out.WriteByte(raw[pos])
+			pos++
+			continue
+		}
+		sepPos := pos + matchedKeyLen
+		out.WriteString(raw[pos : sepPos+1])
+		valStart := sepPos + 1
+		for valStart < len(raw) && (raw[valStart] == ' ' || raw[valStart] == '\t') {
+			out.WriteByte(raw[valStart])
+			valStart++
+		}
+		valEnd := valStart
+		if valStart < len(raw) && (raw[valStart] == '"' || raw[valStart] == '\'') {
+			quote := raw[valStart]
+			valEnd = valStart + 1
+			for valEnd < len(raw) && raw[valEnd] != quote {
+				valEnd++
+			}
+			if valEnd < len(raw) {
+				valEnd++
+			}
+		} else {
+			for valEnd < len(raw) {
+				switch raw[valEnd] {
+				case ' ', '\t', '\n', '\r', ',', ';', '&', ')', ']', '}':
+					goto endValue
+				}
+				valEnd++
+			}
+		}
+	endValue:
+		if valEnd > valStart {
+			out.WriteString(telemetryredaction.RedactedValue)
+		}
+		pos = valEnd
 	}
-	if parseErr := json.NewDecoder(parseHTTPResp.Body).Decode(&parseResp); parseErr != nil {
-		return parseResp, fmt.Errorf("decode response: %w", parseErr)
-	}
-	return parseResp, nil
+	return out.String()
+}
+
+func isIdentifierChar(ch byte) bool {
+	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_'
 }
 
 // isJSONContentType reports whether a Content-Type header names application/json

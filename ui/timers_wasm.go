@@ -14,8 +14,17 @@ import (
 func defaultScheduleTimer(parseFn func(), parseDelay time.Duration, parseRepeat bool) func() {
 	parseGlobal := js.Global()
 	parseMillis := int(parseDelay / time.Millisecond)
+	parsePath, parseComponentStack := runtime.CurrentDiagnosticComponentContext()
+	parseSubject := "UseTimer callback"
+	if len(parseComponentStack) > 0 {
+		parseSubject = parseComponentStack[len(parseComponentStack)-1] + " (UseTimer callback)"
+	}
 	parseCallback := js.FuncOf(func(parseThis js.Value, parseArgs []js.Value) any {
-		defer runtime.RecoverContainedPanic("ui", "UseTimer callback")
+		defer func() {
+			if parseRecovered := recover(); parseRecovered != nil {
+				runtime.ContainPanicWithContext("ui", runtime.PanicPhaseAsync, parseSubject, parsePath, parseComponentStack, parseRecovered)
+			}
+		}()
 		parseFn()
 		return nil
 	})

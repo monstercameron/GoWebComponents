@@ -4,23 +4,23 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 
+	"github.com/monstercameron/GoWebComponents/v8/internal/jsoncodec"
 	"github.com/monstercameron/GoWebComponents/v8/logging"
 )
 
-// ExportSnapshotJSON serializes a devtools snapshot into stable JSON.
-func ExportSnapshotJSON(parseSnapshot Snapshot) ([]byte, error) {
-	parseEncoded, parseErr := json.Marshal(parseSnapshot)
-	if parseErr != nil {
-		return nil, parseErr
+// ExportSnapshotJSON serializes a devtools snapshot into stable, deterministic JSON.
+func ExportSnapshotJSON(snapshot Snapshot) ([]byte, error) {
+	encoded, err := jsoncodec.MarshalDeterministic(snapshot)
+	if err != nil {
+		return nil, err
 	}
-	var parseGeneric any
-	if parseErr2 := json.Unmarshal(parseEncoded, &parseGeneric); parseErr2 != nil {
-		return nil, parseErr2
+	var generic any
+	if err := jsoncodec.Unmarshal(encoded, &generic); err != nil {
+		return nil, err
 	}
-	return json.Marshal(logging.RedactTelemetryValue("devtools.snapshot", parseGeneric))
+	return jsoncodec.MarshalDeterministic(logging.RedactTelemetryValue("devtools.snapshot", generic))
 }
 
 // CompareSnapshots compares two snapshots and reports the top-level sections that changed.
@@ -65,11 +65,11 @@ func CompareSnapshots(parsePrevious, parseCurrent Snapshot) (SnapshotComparison,
 	}
 
 	for _, parseSection := range parseSections {
-		parsePreviousSection, parseErr2 := json.Marshal(parseSection.previous)
+		parsePreviousSection, parseErr2 := jsoncodec.MarshalDeterministic(parseSection.previous)
 		if parseErr2 != nil {
 			return SnapshotComparison{}, fmt.Errorf("export previous %s section: %w", parseSection.name, parseErr2)
 		}
-		parseCurrentSection, parseErr2 := json.Marshal(parseSection.current)
+		parseCurrentSection, parseErr2 := jsoncodec.MarshalDeterministic(parseSection.current)
 		if parseErr2 != nil {
 			return SnapshotComparison{}, fmt.Errorf("export current %s section: %w", parseSection.name, parseErr2)
 		}

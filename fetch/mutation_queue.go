@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"uuid"
 
 	"github.com/monstercameron/GoWebComponents/v8/internal/runtime"
 	"github.com/monstercameron/GoWebComponents/v8/interop"
@@ -648,11 +649,13 @@ func resolveMutationQueueOptions(parseOptions []MutationQueueOptions) MutationQu
 
 // normalizeMutationID is a core package helper.
 func normalizeMutationID(parseId string, parseNow time.Time, parseOrdinal int) string {
-	parseTrimmed := strings.TrimSpace(parseId)
-	if parseTrimmed != "" {
-		return parseTrimmed
+	_ = parseNow
+	_ = parseOrdinal
+	trimmed := strings.TrimSpace(parseId)
+	if trimmed != "" {
+		return trimmed
 	}
-	return fmt.Sprintf("mutation-%d-%d", parseNow.UnixNano(), parseOrdinal)
+	return "mutation-" + uuid.NewV7().String()
 }
 
 // cloneStringMap is a core package helper.

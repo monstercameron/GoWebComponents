@@ -131,6 +131,28 @@ func TestRunScaffoldComponentJSONWritesFile(parseT *testing.T) {
 	}
 }
 
+func TestAgenticScaffoldAndDocsRejectRootEscape(parseT *testing.T) {
+	parseRoot := parseT.TempDir()
+	if _, parseErr := resolveAgenticScaffoldConfig(agenticScaffoldConfig{
+		rootPath: parseRoot,
+		kind:     "component",
+		name:     "ProfileCard",
+		dir:      "../outside",
+	}); parseErr == nil || !strings.Contains(parseErr.Error(), "within root") {
+		parseT.Fatalf("expected scaffold dir escape to be rejected, got %v", parseErr)
+	}
+
+	if parseErr := os.WriteFile(filepath.Join(parseRoot, "go.mod"), []byte("module example.com/docsfixture\n\ngo 1.26.0\n"), 0o644); parseErr != nil {
+		parseT.Fatalf("write go.mod: %v", parseErr)
+	}
+	if parseErr := os.WriteFile(filepath.Join(parseRoot, "app.go"), []byte("package docsfixture\n\n// ExportedDoc documents ExportedDoc.\nfunc ExportedDoc() {}\n"), 0o644); parseErr != nil {
+		parseT.Fatalf("write app.go: %v", parseErr)
+	}
+	if _, parseErr := buildDocsSummary(parseRoot, filepath.Join("..", "escaped.md")); parseErr == nil {
+		parseT.Fatalf("expected relative docs output escaping root to fail")
+	}
+}
+
 func TestRunCheckJSONReportsConventionDiagnostics(parseT *testing.T) {
 	parseRoot := parseT.TempDir()
 	if parseErr := os.WriteFile(filepath.Join(parseRoot, "go.mod"), []byte("module example.com/checkfixture\n\ngo 1.26.0\n"), 0o644); parseErr != nil {

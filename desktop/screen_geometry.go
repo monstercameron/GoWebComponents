@@ -47,14 +47,14 @@ type ScreenRect struct {
 // ScreenGeometryRequest carries one bounded ScreenManager operation.
 type ScreenGeometryRequest struct {
 	Operation ScreenGeometryOperation `json:"operation"`
-	Point     ScreenPoint             `json:"point,omitempty"`
-	Rect      ScreenRect              `json:"rect,omitempty"`
+	Point     ScreenPoint             `json:"point"`
+	Rect      ScreenRect              `json:"rect"`
 }
 
 // ScreenGeometryReply carries a transformed value or the nearest screen ID.
 type ScreenGeometryReply struct {
-	Point    ScreenPoint `json:"point,omitempty"`
-	Rect     ScreenRect  `json:"rect,omitempty"`
+	Point    ScreenPoint `json:"point"`
+	Rect     ScreenRect  `json:"rect"`
 	ScreenID string      `json:"screenId,omitempty"`
 }
 

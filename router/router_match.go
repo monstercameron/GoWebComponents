@@ -94,18 +94,6 @@ func splitPath(parsePath string) []string {
 	return strings.Split(parseTrimmed, "/")
 }
 
-// copyParams is an internal router helper.
-func copyParams(parseParams map[string]string) map[string]string {
-	if len(parseParams) == 0 {
-		return map[string]string{}
-	}
-	parseClone := make(map[string]string, len(parseParams))
-	for parseKey, parseValue := range parseParams {
-		parseClone[parseKey] = parseValue
-	}
-	return parseClone
-}
-
 // copyParamsToAttrs is an internal router helper.
 func copyParamsToAttrs(parseParams map[string]string) Attrs {
 	if len(parseParams) == 0 {
@@ -126,15 +114,6 @@ func copyAttrs(parseAttrs Attrs) Attrs {
 	parseClone := make(Attrs, len(parseAttrs))
 	for parseKey, parseValue := range parseAttrs {
 		parseClone[parseKey] = parseValue
-	}
-	return parseClone
-}
-
-// copyQueryValues is an internal router helper.
-func copyQueryValues(parseValues url.Values) url.Values {
-	parseClone := make(url.Values, len(parseValues))
-	for parseKey, parseValue := range parseValues {
-		parseClone[parseKey] = append([]string(nil), parseValue...)
 	}
 	return parseClone
 }

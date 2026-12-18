@@ -2,6 +2,7 @@ package delta
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 )
 
@@ -207,8 +208,8 @@ func TestReversalIsBoundedByTheChange(parseT *testing.T) {
 	}
 
 	parseReversed := make([]Row, 0, len(parseRows))
-	for parseIndex := len(parseRows) - 1; parseIndex >= 0; parseIndex-- {
-		parseReversed = append(parseReversed, parseRows[parseIndex])
+	for _, parseRow := range slices.Backward(parseRows) {
+		parseReversed = append(parseReversed, parseRow)
 	}
 
 	parseOps, parseErr := parseEngine.Publish(parseReversed)

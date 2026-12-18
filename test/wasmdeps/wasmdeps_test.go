@@ -76,3 +76,18 @@ func TestNativeCoreHasNoOpenTelemetry(parseT *testing.T) {
 	})
 	assertNoOTelDeps(parseT, parseDeps)
 }
+
+// TestWasmCoreHasNoUnexpectedCryptoFipsOrRegexp guards the primary js/wasm UI
+// dependency closure from accidentally importing crypto/internal/fips140 (e.g.
+// via stdlib uuid or crypto/rand) or regexp, each of which adds ~150-250 KB to
+// every client Wasm binary.
+func TestWasmCoreHasNoUnexpectedCryptoFipsOrRegexp(t *testing.T) {
+	deps := listDeps(t, "js", "wasm", []string{
+		"./validate", "./html", "./css", "./state", "./router", "./ui", "./internal/runtime",
+	})
+	for _, dep := range deps {
+		if dep == "regexp" || strings.HasPrefix(dep, "crypto/internal/fips140") {
+			t.Errorf("unexpected heavy Wasm dependency %q reachable from core js/wasm UI packages", dep)
+		}
+	}
+}

@@ -10,9 +10,11 @@
 package events
 
 import (
+	"iter"
 	"sync"
 	"sync/atomic"
 
+	"github.com/monstercameron/GoWebComponents/v8/internal/runtime"
 	"github.com/monstercameron/GoWebComponents/v8/ui"
 )
 
@@ -43,6 +45,67 @@ var globalRegistry sync.Map
 
 // globalIDCounter generates monotonically increasing subscriber IDs.
 var globalIDCounter atomic.Uint64
+
+var (
+	panicHandlerMu sync.RWMutex
+	panicHandler   func(topic string, recovered any)
+)
+
+// SetPanicHandler registers an optional callback invoked whenever a topic
+// subscriber panics during Publish or replay. Passing nil restores the default
+// framework crash containment report.
+func SetPanicHandler(handler func(topic string, recovered any)) {
+	panicHandlerMu.Lock()
+	panicHandler = handler
+	panicHandlerMu.Unlock()
+}
+
+func reportSubscriberPanic(topic string, recovered any) {
+	panicHandlerMu.RLock()
+	handler := panicHandler
+	panicHandlerMu.RUnlock()
+	if handler != nil {
+		defer func() {
+			if inner := recover(); inner != nil {
+				runtime.ContainPanic("events", runtime.PanicPhaseEvent, "events.PanicHandler/"+topic, inner)
+			}
+		}()
+		handler(topic, recovered)
+		return
+	}
+	runtime.ContainPanic("events", runtime.PanicPhaseEvent, "events.Publish/"+topic, recovered)
+}
+
+// AllTopics returns an iterator over currently active topic names in the registry.
+func AllTopics() iter.Seq[string] {
+	return func(yield func(string) bool) {
+		globalRegistry.Range(func(key, _ any) bool {
+			if name, ok := key.(string); ok {
+				return yield(name)
+			}
+			return true
+		})
+	}
+}
+
+// ClearTopic removes a subscriber-less topic's retained replay state from the
+// registry. If subscribers are still attached, ClearTopic clears only the
+// retained last value without disrupting active subscriptions.
+func ClearTopic(topic string) {
+	loaded, ok := globalRegistry.Load(topic)
+	if !ok {
+		return
+	}
+	st := loaded.(*topicState)
+	st.mu.Lock()
+	st.hasLast = false
+	st.lastValue = nil
+	if len(st.entries) == 0 && !st.dead {
+		st.dead = true
+		globalRegistry.CompareAndDelete(topic, st)
+	}
+	st.mu.Unlock()
+}
 
 // nextID returns the next unique subscriber ID.
 func nextID() uint64 {
@@ -131,8 +194,12 @@ func subscribeInternal[T any](parseTopic string, parseHandler func(T), parseRepl
 		if !parseOk {
 			return
 		}
-		// Contain panics so one bad subscriber cannot stop the fan-out.
-		defer func() { recover() }() //nolint:errcheck
+		// Contain and report panics so one bad subscriber cannot stop fan-out or fail silently.
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				reportSubscriberPanic(parseTopic, recovered)
+			}
+		}()
 		parseHandler(parseTyped)
 	}
 
@@ -189,7 +256,8 @@ func subscribeInternal[T any](parseTopic string, parseHandler func(T), parseRepl
 // order. A panicking subscriber is contained; other subscribers still receive
 // the value. Publish is goroutine-safe.
 func Publish[T any](parseTopic string, parseValue T) {
-	var parseSnapshot []entry
+	var stackBuf [4]entry
+	var snapshot []entry
 	for {
 		parseState := stateFor(parseTopic)
 		parseState.mu.Lock()
@@ -201,15 +269,21 @@ func Publish[T any](parseTopic string, parseValue T) {
 		parseState.hasLast = true
 		parseState.lastValue = parseValue
 		// Snapshot the subscriber list so we release the lock before calling
-		// handlers (handlers may themselves call Subscribe/Publish).
-		parseSnapshot = make([]entry, len(parseState.entries))
-		copy(parseSnapshot, parseState.entries)
+		// handlers (handlers may themselves call Subscribe/Publish). Use a
+		// small stack buffer for the common <=4 subscriber case to avoid a heap allocation.
+		n := len(parseState.entries)
+		if n <= len(stackBuf) {
+			snapshot = stackBuf[:n]
+		} else {
+			snapshot = make([]entry, n)
+		}
+		copy(snapshot, parseState.entries)
 		parseState.mu.Unlock()
 		break
 	}
 
-	for _, parseE := range parseSnapshot {
-		parseE.deliver(parseValue)
+	for _, entryItem := range snapshot {
+		entryItem.deliver(parseValue)
 	}
 }
 

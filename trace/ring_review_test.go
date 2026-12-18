@@ -28,7 +28,7 @@ func TestRecorderRingMatchesReferenceModel(parseT *testing.T) {
 		parseDropped := 0
 		var parseAllIDs []SpanID
 
-		for parseStep := 0; parseStep < 80; parseStep++ {
+		for parseStep := range 80 {
 			if parseRand.Intn(3) != 0 || len(parseAllIDs) == 0 {
 				parseID, parseStartErr := parseRecorder.Start("op", CorrelationID("c1"), "", int64(parseStep+1))
 				if parseStartErr != nil {

@@ -37,82 +37,80 @@ type ExportSummary struct {
 }
 
 // Export renders the provided routes and writes HTML files plus optional bootstrap sidecars.
-func Export(parseOutputDir string, parseRoutes []Route) (ExportSummary, error) {
-	parseOutputDir = strings.TrimSpace(parseOutputDir)
-	if parseOutputDir == "" {
+func Export(outputDir string, routes []Route) (ExportSummary, error) {
+	outputDir = strings.TrimSpace(outputDir)
+	if outputDir == "" {
 		return ExportSummary{}, fmt.Errorf("prerender: output directory is required")
 	}
-	if len(parseRoutes) == 0 {
+	if len(routes) == 0 {
 		return ExportSummary{}, fmt.Errorf("prerender: at least one route is required")
 	}
+	if err := os.MkdirAll(outputDir, 0o755); err != nil {
+		return ExportSummary{}, fmt.Errorf("prerender: create output directory %q: %w", outputDir, err)
+	}
+	// Confine every directory creation and file write to an OS-scoped directory
+	// handle so symlink escapes and TOCTOU traversal cannot leave outputDir.
+	root, err := os.OpenRoot(outputDir)
+	if err != nil {
+		return ExportSummary{}, fmt.Errorf("prerender: open output directory %q: %w", outputDir, err)
+	}
+	defer func() {
+		_ = root.Close()
+	}()
 
-	parseSummary := ExportSummary{
-		HTMLFiles:      make([]string, 0, len(parseRoutes)),
-		BootstrapFiles: make([]string, 0, len(parseRoutes)),
+	summary := ExportSummary{
+		HTMLFiles:      make([]string, 0, len(routes)),
+		BootstrapFiles: make([]string, 0, len(routes)),
 	}
 	// Mid-loop errors return the partial summary (not a zeroed one) so callers know which files
 	// were already written to disk and can clean them up.
-	for _, parseRoute := range parseRoutes {
-		parseNormalizedPath, parseErr := normalizeRoutePath(parseRoute.Path)
-		if parseErr != nil {
-			return parseSummary, parseErr
+	for _, route := range routes {
+		normalizedPath, err := normalizeRoutePath(route.Path)
+		if err != nil {
+			return summary, err
 		}
-		if parseRoute.Build == nil {
-			return parseSummary, fmt.Errorf("prerender: build callback is required for route %q", parseNormalizedPath)
-		}
-
-		parseTarget := buildTarget(parseNormalizedPath, parseRoute.BootstrapFormat)
-		parseResult, parseErr := parseRoute.Build(parseTarget)
-		if parseErr != nil {
-			return parseSummary, fmt.Errorf("prerender: build %q: %w", parseNormalizedPath, parseErr)
-		}
-		if strings.TrimSpace(parseResult.HTML) == "" {
-			return parseSummary, fmt.Errorf("prerender: route %q returned empty html", parseNormalizedPath)
+		if route.Build == nil {
+			return summary, fmt.Errorf("prerender: build callback is required for route %q", normalizedPath)
 		}
 
-		parseHtmlPath, parseErr4 := getOutputPath(parseOutputDir, parseTarget.HTMLFile)
-		if parseErr4 != nil {
-			return parseSummary, parseErr4
+		target := buildTarget(normalizedPath, route.BootstrapFormat)
+		result, err := route.Build(target)
+		if err != nil {
+			return summary, fmt.Errorf("prerender: build %q: %w", normalizedPath, err)
 		}
-		if parseErr2 := writeFile(parseHtmlPath, []byte(parseResult.HTML)); parseErr2 != nil {
-			return parseSummary, parseErr2
+		if strings.TrimSpace(result.HTML) == "" {
+			return summary, fmt.Errorf("prerender: route %q returned empty html", normalizedPath)
 		}
-		parseSummary.HTMLFiles = append(parseSummary.HTMLFiles, parseHtmlPath)
 
-		if parseTarget.BootstrapFile == "" || len(parseResult.Bootstrap) == 0 {
+		if err := writeRootFile(root, target.HTMLFile, []byte(result.HTML)); err != nil {
+			return summary, err
+		}
+		summary.HTMLFiles = append(summary.HTMLFiles, filepath.Join(outputDir, filepath.FromSlash(target.HTMLFile)))
+
+		if target.BootstrapFile == "" || len(result.Bootstrap) == 0 {
 			continue
 		}
-		parseBootstrapPath, parseErr5 := getOutputPath(parseOutputDir, parseTarget.BootstrapFile)
-		if parseErr5 != nil {
-			return parseSummary, parseErr5
+		if err := writeRootFile(root, target.BootstrapFile, result.Bootstrap); err != nil {
+			return summary, err
 		}
-		if parseErr3 := writeFile(parseBootstrapPath, parseResult.Bootstrap); parseErr3 != nil {
-			return parseSummary, parseErr3
-		}
-		parseSummary.BootstrapFiles = append(parseSummary.BootstrapFiles, parseBootstrapPath)
+		summary.BootstrapFiles = append(summary.BootstrapFiles, filepath.Join(outputDir, filepath.FromSlash(target.BootstrapFile)))
 	}
 
-	return parseSummary, nil
+	return summary, nil
 }
 
-// getOutputPath joins a target-relative file onto the export directory and refuses any result that
-// lands outside it. It is defence in depth behind normalizeRoutePath: the route path becomes an
-// on-disk path, so containment is verified on the final joined path rather than trusted.
-func getOutputPath(parseOutputDir string, parseRelative string) (string, error) {
-	parseJoined := filepath.Join(parseOutputDir, filepath.FromSlash(parseRelative))
-	parseRel, parseErr := filepath.Rel(parseOutputDir, parseJoined)
-	if parseErr != nil || filepath.IsAbs(parseRel) || parseRel == ".." || strings.HasPrefix(parseRel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("prerender: output file %q escapes the output directory", parseRelative)
+// writeRootFile writes data to a relative path inside root, creating parent
+// directories within the same root handle.
+func writeRootFile(root *os.Root, relative string, data []byte) error {
+	relPath := filepath.FromSlash(relative)
+	parentDir := filepath.Dir(relPath)
+	if parentDir != "." {
+		if err := root.MkdirAll(parentDir, 0o755); err != nil {
+			return fmt.Errorf("prerender: create directory for %q: %w", relative, err)
+		}
 	}
-	return parseJoined, nil
-}
-
-func writeFile(parsePath string, parseData []byte) error {
-	if parseErr := os.MkdirAll(filepath.Dir(parsePath), 0o755); parseErr != nil {
-		return fmt.Errorf("prerender: create directory for %q: %w", parsePath, parseErr)
-	}
-	if parseErr2 := os.WriteFile(parsePath, parseData, 0o644); parseErr2 != nil {
-		return fmt.Errorf("prerender: write %q: %w", parsePath, parseErr2)
+	if err := root.WriteFile(relPath, data, 0o644); err != nil {
+		return fmt.Errorf("prerender: write %q: %w", relative, err)
 	}
 	return nil
 }

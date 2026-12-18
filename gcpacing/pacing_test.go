@@ -4,7 +4,9 @@ import (
 	"runtime"
 	"runtime/debug"
 	"testing"
+	"time"
 
+	"github.com/monstercameron/GoWebComponents/v8/diagnostics"
 	"github.com/monstercameron/GoWebComponents/v8/gcpacing"
 )
 
@@ -282,5 +284,96 @@ func TestTruncationIsReported(parseT *testing.T) {
 	if parseStats.Collections != 1000 {
 		parseT.Errorf("collections = %d, want the true count of 1000 even though only 256 pauses survive",
 			parseStats.Collections)
+	}
+}
+
+func TestCheckBudget(t *testing.T) {
+	if !gcpacing.CheckBudget(gcpacing.PauseStats{Collections: 3, MaxNanos: 2_500_000}, 0) {
+		t.Fatal("expected 2.5ms pause to stay within default 3ms M7 budget")
+	}
+	if gcpacing.CheckBudget(gcpacing.PauseStats{Collections: 3, MaxNanos: 3_500_000}, 0) {
+		t.Fatal("expected 3.5ms pause to breach default 3ms M7 budget")
+	}
+	if !gcpacing.CheckBudget(gcpacing.PauseStats{Collections: 1, MaxNanos: 500_000}, 1_000_000) {
+		t.Fatal("expected 0.5ms pause to stay within 1ms custom budget")
+	}
+	if gcpacing.CheckBudget(gcpacing.PauseStats{Collections: 1, MaxNanos: 1_500_000}, 1_000_000) {
+		t.Fatal("expected 1.5ms pause to breach 1ms custom budget")
+	}
+	if gcpacing.CheckBudget(gcpacing.PauseStats{Collections: 300, MaxNanos: 100_000, Truncated: true}, 0) {
+		t.Fatal("expected truncated pause stats to fail budget check")
+	}
+	if !gcpacing.CheckBudget(gcpacing.PauseStats{Collections: 0}, 0) {
+		t.Fatal("expected zero collections without truncation not to breach budget")
+	}
+}
+
+func TestPauseBudgetGuardWithFlightRecorder(t *testing.T) {
+	recorder, err := diagnostics.NewFlightRecorder(diagnostics.FlightRecorderConfig{
+		MinAge:   time.Second,
+		MaxBytes: 1 << 20,
+	})
+	if err != nil {
+		t.Fatalf("NewFlightRecorder: %v", err)
+	}
+	if err := recorder.Start(); err != nil {
+		t.Fatalf("FlightRecorder.Start: %v", err)
+	}
+	defer recorder.Stop()
+
+	var events []gcpacing.PauseBudgetEvent
+	guard := gcpacing.NewPauseBudgetGuard(gcpacing.PauseBudgetGuardConfig{
+		FlightRecorder: recorder,
+		OnBreach: func(ev gcpacing.PauseBudgetEvent) {
+			events = append(events, ev)
+		},
+	})
+	if guard.BudgetNanos() != 3_000_000 {
+		t.Fatalf("BudgetNanos = %d, want 3000000", guard.BudgetNanos())
+	}
+
+	if !guard.Check(gcpacing.PauseStats{Collections: 2, MaxNanos: 1_000_000}) {
+		t.Fatal("expected 1ms pause to pass guard")
+	}
+	if len(events) != 0 {
+		t.Fatalf("expected no breach events for passing stats, got %d", len(events))
+	}
+
+	var before, after runtime.MemStats
+	before.NumGC = 10
+	after.NumGC = 11
+	after.PauseNs[(after.NumGC+255)%256] = 4_200_000
+
+	stats, ok, err := guard.CheckMemStats(before, after)
+	if err != nil {
+		t.Fatalf("CheckMemStats: %v", err)
+	}
+	if ok {
+		t.Fatal("expected 4.2ms pause to breach guard")
+	}
+	if stats.MaxNanos != 4_200_000 {
+		t.Fatalf("stats.MaxNanos = %d, want 4200000", stats.MaxNanos)
+	}
+	if len(events) != 1 {
+		t.Fatalf("expected 1 breach event, got %d", len(events))
+	}
+	if events[0].SnapshotErr != nil {
+		t.Fatalf("unexpected SnapshotErr: %v", events[0].SnapshotErr)
+	}
+	if len(events[0].Snapshot) == 0 {
+		t.Fatal("expected flight recorder snapshot on breach")
+	}
+
+	// Truncated stats also trigger the breach callback.
+	if guard.Check(gcpacing.PauseStats{Collections: 300, MaxNanos: 500_000, Truncated: true}) {
+		t.Fatal("expected truncated stats to breach guard")
+	}
+	if len(events) != 2 {
+		t.Fatalf("expected 2 breach events, got %d", len(events))
+	}
+
+	var nilGuard *gcpacing.PauseBudgetGuard
+	if nilGuard.BudgetNanos() != 3_000_000 || !nilGuard.Check(gcpacing.PauseStats{MaxNanos: 1_000}) {
+		t.Fatal("unexpected nil guard behavior")
 	}
 }

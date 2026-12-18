@@ -170,7 +170,13 @@ func applyMutateOperation(parseConfig mutateConfig) (mutateSummary, error) {
 		Operation: parseConfig.op,
 		DryRun:    parseConfig.dryRun,
 	}
-	parseChanges, parseErr := collectMutateRenameIdentChanges(parseConfig)
+	root, err := os.OpenRoot(parseConfig.rootPath)
+	if err != nil {
+		parseSummary.OK = false
+		return parseSummary, fmt.Errorf("open mutate root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	parseChanges, parseErr := collectMutateRenameIdentChanges(root, parseConfig)
 	if parseErr != nil {
 		parseSummary.OK = false
 		return parseSummary, parseErr
@@ -188,8 +194,9 @@ func applyMutateOperation(parseConfig mutateConfig) (mutateSummary, error) {
 		return parseSummary, nil
 	}
 	for _, parseChange := range parseChanges {
-		parseAbsPath := filepath.Join(parseConfig.rootPath, filepath.FromSlash(parseChange.Path))
-		parseContent, parseErr := os.ReadFile(parseAbsPath)
+		relPath := filepath.FromSlash(parseChange.Path)
+		parseAbsPath := filepath.Join(parseConfig.rootPath, relPath)
+		parseContent, parseErr := root.ReadFile(relPath)
 		if parseErr != nil {
 			parseSummary.OK = false
 			return parseSummary, fmt.Errorf("read changed file before write: %w", parseErr)
@@ -199,12 +206,12 @@ func applyMutateOperation(parseConfig mutateConfig) (mutateSummary, error) {
 			parseSummary.OK = false
 			return parseSummary, parseErr
 		}
-		parseInfo, parseErr := os.Stat(parseAbsPath)
+		parseInfo, parseErr := root.Stat(relPath)
 		if parseErr != nil {
 			parseSummary.OK = false
 			return parseSummary, fmt.Errorf("stat changed file before write: %w", parseErr)
 		}
-		if parseErr := os.WriteFile(parseAbsPath, parseNext, parseInfo.Mode().Perm()); parseErr != nil {
+		if parseErr := root.WriteFile(relPath, parseNext, parseInfo.Mode().Perm()); parseErr != nil {
 			parseSummary.OK = false
 			return parseSummary, fmt.Errorf("write mutated file %s: %w", parseAbsPath, parseErr)
 		}
@@ -213,7 +220,7 @@ func applyMutateOperation(parseConfig mutateConfig) (mutateSummary, error) {
 }
 
 // collectMutateRenameIdentChanges scans Go files and prepares deterministic rename diffs.
-func collectMutateRenameIdentChanges(parseConfig mutateConfig) ([]mutateFileChange, error) {
+func collectMutateRenameIdentChanges(root *os.Root, parseConfig mutateConfig) ([]mutateFileChange, error) {
 	parseChanges := []mutateFileChange{}
 	parseErr := filepath.WalkDir(parseConfig.rootPath, func(parsePath string, parseEntry fs.DirEntry, parseWalkErr error) error {
 		if parseWalkErr != nil {
@@ -228,7 +235,11 @@ func collectMutateRenameIdentChanges(parseConfig mutateConfig) ([]mutateFileChan
 		if !strings.HasSuffix(parseEntry.Name(), ".go") {
 			return nil
 		}
-		parseBefore, parseErr := os.ReadFile(parsePath)
+		relPath, parseErr := filepath.Rel(parseConfig.rootPath, parsePath)
+		if parseErr != nil {
+			return parseErr
+		}
+		parseBefore, parseErr := root.ReadFile(relPath)
 		if parseErr != nil {
 			return fmt.Errorf("read mutate source %s: %w", parsePath, parseErr)
 		}
@@ -239,11 +250,7 @@ func collectMutateRenameIdentChanges(parseConfig mutateConfig) ([]mutateFileChan
 		if parseCount == 0 || bytes.Equal(parseBefore, parseAfter) {
 			return nil
 		}
-		parseRel, parseErr := filepath.Rel(parseConfig.rootPath, parsePath)
-		if parseErr != nil {
-			return parseErr
-		}
-		parseRel = filepath.ToSlash(parseRel)
+		parseRel := filepath.ToSlash(relPath)
 		parseChanges = append(parseChanges, mutateFileChange{
 			Path:        parseRel,
 			Operation:   parseConfig.op,

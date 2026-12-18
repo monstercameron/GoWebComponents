@@ -158,6 +158,9 @@ func (parseS *Store) Comments(parseCtx context.Context, parseStatus string) ([]C
 		}
 		parseItems = append(parseItems, parseItem)
 	}
+	if err := parseRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate comments: %w", err)
+	}
 	return parseItems, nil
 }
 
@@ -337,6 +340,9 @@ func (parseS *Store) Transfers(parseCtx context.Context) ([]TransferRecord, erro
 		}
 		parseItems = append(parseItems, parseItem)
 	}
+	if err := parseRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate transfers: %w", err)
+	}
 	return parseItems, nil
 }
 
@@ -371,6 +377,9 @@ func (parseS *Store) ReceivingSessions(parseCtx context.Context) ([]ReceivingSes
 			return nil, fmt.Errorf("scan receiving session: %w", parseErr2)
 		}
 		parseItems = append(parseItems, parseItem)
+	}
+	if err := parseRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate receiving sessions: %w", err)
 	}
 	return parseItems, nil
 }

@@ -192,8 +192,10 @@ func Keyframes(parseName string, frames ...Frame) Rule {
 	name := parseName + "-" + shortHash(body)
 	block := "@keyframes " + name + "{" + body + "}"
 	return Rule{
-		decls: []declaration{{"animation-name", name}},
-		raw:   []string{block},
+		single:    declaration{"animation-name", name},
+		hasSingle: true,
+		raw:       []string{block},
+		declHash:  hashSingleDecl("animation-name", name),
 	}
 }
 
@@ -216,8 +218,8 @@ func keyframesBody(frames []Frame) string {
 // alongside the Keyframes rule in the same New(...) call. It takes a typed Duration and Easing
 // (matching Transition), so a unit-less or mistyped value is a compile error: Animation(Ms(200), Linear).
 func Animation(duration Duration, timing Easing) Rule {
-	return Rule{decls: []declaration{
-		{"animation-duration", string(duration)},
-		{"animation-timing-function", string(timing)},
-	}}
+	return buildDeclsRule(
+		declaration{"animation-duration", string(duration)},
+		declaration{"animation-timing-function", string(timing)},
+	)
 }

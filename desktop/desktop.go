@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -254,12 +255,7 @@ func Subscribe[T any](parseContext context.Context, parseClient Client, parseTop
 
 // hasName checks exact allowlisted names without wildcard expansion.
 func hasName(parseNames []string, parseName string) bool {
-	for _, parseItem := range parseNames {
-		if parseItem == parseName {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(parseNames, parseName)
 }
 
 // getError preserves the shared interop error classification.

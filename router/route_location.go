@@ -25,3 +25,20 @@ func (parseLoc Location) Param(parseKey string) string {
 	}
 	return parseLoc.Params[parseKey]
 }
+
+// ParamAs decodes the captured route param for name into V, returning an error
+// when the param is absent or cannot be parsed as V.
+func (loc Location) ParamAs[V ParamValue](name string) (V, error) {
+	return Params{values: loc.Params}.As[V](name)
+}
+
+// DecodeQuery decodes Location.Query into the struct T using `query:"name"` tags
+// and `validate:"..."` rules.
+func (loc Location) DecodeQuery[T any]() (T, error) {
+	values, err := parseLocationQuery(loc.Query)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return DecodeQuery[T](values)
+}

@@ -186,10 +186,7 @@ func ChooseWasmRollout(parseConfig WasmRolloutConfig, parseClientID string) (Was
 	if parseConfig.CanaryPercent < 0 || parseConfig.CanaryPercent > 100 {
 		return WasmRolloutDecision{}, fmt.Errorf("pwa rollout canary percent must be between 0 and 100")
 	}
-	parseTTL := parseConfig.CacheTTLSeconds
-	if parseTTL < 0 {
-		parseTTL = 0
-	}
+	parseTTL := max(parseConfig.CacheTTLSeconds, 0)
 	if parseConfig.Rollback {
 		if parseTTL == 0 || parseTTL > 1 {
 			parseTTL = 1

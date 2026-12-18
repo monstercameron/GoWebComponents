@@ -28,7 +28,7 @@ func repoRoot(parseT *testing.T) string {
 }
 
 func hasV7Module(parseRaw []byte) bool {
-	parseFirstLine := strings.SplitN(strings.ReplaceAll(string(parseRaw), "\r\n", "\n"), "\n", 2)[0]
+	parseFirstLine, _, _ := strings.Cut(strings.ReplaceAll(string(parseRaw), "\r\n", "\n"), "\n")
 	return strings.TrimSpace(parseFirstLine) == "module github.com/monstercameron/GoWebComponents/v8"
 }
 

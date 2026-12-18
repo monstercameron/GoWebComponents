@@ -87,6 +87,20 @@ func (parseS Signal[T]) ID() string {
 	return parseS.atom.ID()
 }
 
+// Derive creates a [ComputedSignal] derived from this signal through fn,
+// declaring this signal as its explicit reactive source.
+func (s Signal[T]) Derive[U any](fn func(T) U) ComputedSignal[U] {
+	if fn == nil {
+		return NewComputed(func() U {
+			var zero U
+			return zero
+		}, s)
+	}
+	return NewComputed(func() U {
+		return fn(s.Get())
+	}, s)
+}
+
 // Text renders a fine-grained reactive text node bound to this signal: it updates
 // in place when the signal changes, WITHOUT re-rendering the component that
 // returned it. This is the primary fine-grained authoring path.
@@ -186,6 +200,26 @@ func (parseC ComputedSignal[T]) Get() T {
 // parity with [Signal.Peek].
 func (parseC ComputedSignal[T]) Peek() T {
 	return parseC.Get()
+}
+
+// Derive creates a [ComputedSignal] derived from this computed signal through fn,
+// preserving all declared reactive sources.
+func (c ComputedSignal[T]) Derive[U any](fn func(T) U) ComputedSignal[U] {
+	var derived ComputedSignal[U]
+	if fn == nil {
+		derived = NewComputed(func() U {
+			var zero U
+			return zero
+		}, c)
+	} else {
+		derived = NewComputed(func() U {
+			return fn(c.Get())
+		}, c)
+	}
+	if len(c.sourceIDs) > 1 {
+		derived.sourceIDs = append([]string(nil), c.sourceIDs...)
+	}
+	return derived
 }
 
 // Text renders a fine-grained reactive text node for the computed value. It subscribes to

@@ -121,6 +121,22 @@ func boxedHostType(parseTag string) any {
 
 const elementSlabSize = 128
 const hostAttrSlabSize = 512
+const childrenSlabSize = 512
+const hooksSlabSize = 64
+
+func activeSlabRuntime(parseFiber *Fiber) *Runtime {
+	if parseFiber == nil {
+		return nil
+	}
+	parseRt := parseFiber.ownerRuntime
+	if parseRt == nil {
+		parseRt = runtimeForFiber(parseFiber)
+	}
+	if parseRt == nil || parseRt.activeRenderFiber != parseFiber {
+		return nil
+	}
+	return parseRt
+}
 
 // acquireRenderHostElement batches the host element objects created while a
 // component is actively rendering. Outside a live client render (public tree
@@ -128,12 +144,8 @@ const hostAttrSlabSize = 512
 // A fresh backing array is used whenever a slab fills; no slot is ever reused,
 // so retaining a Node remains safe.
 func acquireRenderHostElement() *Element {
-	parseFiber := activeSlabFiber()
-	if parseFiber == nil {
-		return new(Element)
-	}
-	parseRt := runtimeForFiber(parseFiber)
-	if parseRt == nil || parseRt.activeRenderFiber != parseFiber {
+	parseRt := activeSlabRuntime(activeSlabFiber())
+	if parseRt == nil {
 		return new(Element)
 	}
 	if parseRt.elementSlabNext >= len(parseRt.elementSlab) {
@@ -146,12 +158,8 @@ func acquireRenderHostElement() *Element {
 }
 
 func acquireRenderComponentProps(parseValue any) *componentPropsBox {
-	parseFiber := activeSlabFiber()
-	if parseFiber == nil {
-		return &componentPropsBox{value: parseValue}
-	}
-	parseRt := runtimeForFiber(parseFiber)
-	if parseRt == nil || parseRt.activeRenderFiber != parseFiber {
+	parseRt := activeSlabRuntime(activeSlabFiber())
+	if parseRt == nil {
 		return &componentPropsBox{value: parseValue}
 	}
 	if parseRt.componentPropsSlabNext >= len(parseRt.componentPropsSlab) {
@@ -164,6 +172,21 @@ func acquireRenderComponentProps(parseValue any) *componentPropsBox {
 	return parseBox
 }
 
+func acquireRenderHooks(parseFiber *Fiber) *Hooks {
+	parseRt := activeSlabRuntime(parseFiber)
+	if parseRt == nil {
+		return &Hooks{owner: parseFiber}
+	}
+	if parseRt.hooksSlabNext >= len(parseRt.hooksSlab) {
+		parseRt.hooksSlab = make([]Hooks, hooksSlabSize)
+		parseRt.hooksSlabNext = 0
+	}
+	parseHooks := &parseRt.hooksSlab[parseRt.hooksSlabNext]
+	parseRt.hooksSlabNext++
+	parseHooks.owner = parseFiber
+	return parseHooks
+}
+
 // AcquireRenderHostAttrs returns an empty attribute slice with the requested
 // capacity. During a live component render it carves the slice from an
 // immutable backing slab, reducing one heap object per host node to roughly
@@ -173,12 +196,8 @@ func AcquireRenderHostAttrs(parseCapacity int) []HostAttr {
 	if parseCapacity <= 0 {
 		return nil
 	}
-	parseFiber := activeSlabFiber()
-	if parseFiber == nil {
-		return make([]HostAttr, 0, parseCapacity)
-	}
-	parseRt := runtimeForFiber(parseFiber)
-	if parseRt == nil || parseRt.activeRenderFiber != parseFiber {
+	parseRt := activeSlabRuntime(activeSlabFiber())
+	if parseRt == nil {
 		return make([]HostAttr, 0, parseCapacity)
 	}
 	if parseCapacity > len(parseRt.hostAttrSlab)-parseRt.hostAttrSlabNext {
@@ -192,6 +211,29 @@ func AcquireRenderHostAttrs(parseCapacity int) []HostAttr {
 	parseStart := parseRt.hostAttrSlabNext
 	parseRt.hostAttrSlabNext += parseCapacity
 	return parseRt.hostAttrSlab[parseStart:parseStart:parseRt.hostAttrSlabNext]
+}
+
+// AcquireRenderChildren returns a children slice of length parseLength backed
+// by a per-runtime slab during live component renders.
+func AcquireRenderChildren(parseLength int) []any {
+	if parseLength <= 0 {
+		return nil
+	}
+	parseRt := activeSlabRuntime(activeSlabFiber())
+	if parseRt == nil {
+		return make([]any, parseLength)
+	}
+	if parseLength > len(parseRt.childrenSlab)-parseRt.childrenSlabNext {
+		parseSize := childrenSlabSize
+		if parseLength > parseSize {
+			parseSize = parseLength
+		}
+		parseRt.childrenSlab = make([]any, parseSize)
+		parseRt.childrenSlabNext = 0
+	}
+	parseStart := parseRt.childrenSlabNext
+	parseRt.childrenSlabNext += parseLength
+	return parseRt.childrenSlab[parseStart:parseRt.childrenSlabNext:parseRt.childrenSlabNext]
 }
 
 func GetCurrentFiber() *Fiber {
@@ -292,17 +334,28 @@ func runtimeForFiber(parseFiber *Fiber) *Runtime {
 }
 
 // requireCurrentHookFiber returns the current render fiber or panics with the
-// hook-specific development diagnostic.
+// hook-specific development diagnostic. Cold panic paths live in noinline
+// helpers so Go inlines this check directly into every hook entry point.
 func requireCurrentHookFiber(parseName string) *Fiber {
 	parseFiber := GetCurrentFiber()
 	if parseFiber == nil {
-		panic(actionableHookUsagePanic(parseName))
+		panicMissingHookFiber(parseName)
 	}
-	if !isCurrentHookGoroutineOwner() {
-		reportHookThreadingViolation(parseName, parseFiber)
-		panic(actionableHookThreadingPanic(parseName, parseFiber))
+	if hookThreadingGuardEnabled && !isCurrentHookGoroutineOwner() {
+		panicHookThreadingViolation(parseName, parseFiber)
 	}
 	return parseFiber
+}
+
+//go:noinline
+func panicMissingHookFiber(parseName string) {
+	panic(actionableHookUsagePanic(parseName))
+}
+
+//go:noinline
+func panicHookThreadingViolation(parseName string, parseFiber *Fiber) {
+	reportHookThreadingViolation(parseName, parseFiber)
+	panic(actionableHookThreadingPanic(parseName, parseFiber))
 }
 
 // isCurrentHookGoroutineOwner reports whether a hook call is running on the
@@ -481,7 +534,6 @@ func CreateElementCompactHostOwnedSpecial(parseTag string, parseKey string, pars
 // CreateElementCompactHostOwnedSpecial.
 func CreateElementCompactHostOwnedSpecialText(parseTag string, parseKey string, parseAttrs []HostAttr, parseProps map[string]any, parseText string) *Element {
 	parseElem := acquireRenderHostElement()
-	parseProps["children"] = emptyChildren
 	*parseElem = Element{
 		Type:                   boxedHostType(parseTag),
 		Props:                  parseProps,
@@ -743,6 +795,9 @@ func hostAttrsEqual(parseA, parseB []HostAttr) bool {
 	if len(parseA) != len(parseB) {
 		return false
 	}
+	if len(parseA) > 0 && &parseA[0] == &parseB[0] {
+		return true
+	}
 	for parseIndex := range parseA {
 		if parseA[parseIndex] != parseB[parseIndex] {
 			return false
@@ -976,10 +1031,6 @@ func (parseRt *Runtime) cloneChildFibers(parseParent *Fiber) {
 	if parseParent.alternate == nil || parseParent.alternate.child == nil {
 		return
 	}
-	// Subtree-only work bypasses reconcileChildren. Bind the direct old child
-	// level here so a dirty serialized descendant reaches performUnitOfWork
-	// with the existing DOM node rather than being mistaken for a fresh mount.
-	parseRt.bindSerializedChildLevel(parseParent.alternate)
 
 	var parsePrevSibling *Fiber
 	parseOldFiber := parseParent.alternate.child
@@ -989,7 +1040,7 @@ func (parseRt *Runtime) cloneChildFibers(parseParent *Fiber) {
 		if parseOldFiber.dirty || parseOldFiber.needsUpdate {
 			parseEffectTag = effectTagUpdate
 		}
-		parseNewFiber, reusedCold := acquireWorkInProgressForOverwrite(parseOldFiber)
+		parseNewFiber, reusedCold := parseRt.acquireWorkInProgressForOverwrite(parseOldFiber)
 		*parseNewFiber = Fiber{
 			typeOf:   parseOldFiber.typeOf,
 			props:    parseOldFiber.props,
@@ -1034,8 +1085,10 @@ func (parseRt *Runtime) cloneChildFibers(parseParent *Fiber) {
 		if parseNewFiber.hooks != nil {
 			parseNewFiber.hooks.owner = parseNewFiber
 		}
-		ensureFineGrainedTwinLink(parseOldFiber, parseNewFiber)
-		parseRt.handleClonedFiberSubscriptionMove(parseOldFiber, parseNewFiber)
+		parseOldFiber.alternate = parseNewFiber
+		if parseOldFiber.cold != nil {
+			parseRt.handleClonedFiberSubscriptionMove(parseOldFiber, parseNewFiber)
+		}
 		if (parseEffectTag != effectTagNone || parseNewFiber.portalUnresolved) && !parseParent.subtreeCommit {
 			markFiberCommitPath(parseParent)
 		}
@@ -1174,57 +1227,63 @@ func buildClonedFiberSubscriptionAtomIDs(parseFiber *Fiber) []string {
 		return nil
 	}
 	sourceIDs := parseFiber.getReactiveSourceIDs()
-	getCapacityHint := len(sourceIDs)
+	var parseHookAtoms []string
 	if parseFiber.hooks != nil {
-		getCapacityHint += len(parseFiber.hooks.atoms)
+		parseHookAtoms = parseFiber.hooks.atoms
 	}
-	if getCapacityHint == 0 {
-		return nil
-	}
-	getAtomIDs := make([]string, 0, getCapacityHint)
-	// Dedup by scanning what has been kept so far rather than by building a set.
-	//
-	// A fiber subscribes to one or two atoms in almost every real component, and
-	// the set was allocated unconditionally — a second allocation, on every
-	// fine-grained clone, to deduplicate a list short enough to scan. An alloc
-	// profile of the keyed-dashboard component update put this function at 7.2%
-	// of allocated objects, about half of it this map.
-	//
-	// The threshold matches the pattern already used for exactly this in
-	// notifyFibersUnique (state.go) and syncFineGrainedSubscriptions
-	// (reconciler_commit.go); past it the set is still cheaper than the O(n²)
-	// scan, so it is built lazily rather than dropped.
-	var hasAtomIDSeen map[string]bool
-	storeAtomIDs := func(parseSourceIDs []string) {
-		for _, parseAtomID := range parseSourceIDs {
-			if parseAtomID == "" {
-				continue
-			}
-			if hasAtomIDSeen != nil {
-				if hasAtomIDSeen[parseAtomID] {
-					continue
-				}
-			} else if slices.Contains(getAtomIDs, parseAtomID) {
-				continue
-			}
-			getAtomIDs = append(getAtomIDs, parseAtomID)
-			if hasAtomIDSeen == nil && len(getAtomIDs) > clonedSubscriptionScanLimit {
-				hasAtomIDSeen = make(map[string]bool, getCapacityHint)
-				for _, parseKept := range getAtomIDs {
-					hasAtomIDSeen[parseKept] = true
-				}
-				continue
-			}
-			if hasAtomIDSeen != nil {
-				hasAtomIDSeen[parseAtomID] = true
-			}
+	if len(sourceIDs) == 0 {
+		if len(parseHookAtoms) == 0 {
+			return nil
 		}
+		if len(parseHookAtoms) == 1 {
+			if parseHookAtoms[0] == "" {
+				return nil
+			}
+			return parseHookAtoms
+		}
+	} else if len(parseHookAtoms) == 0 && len(sourceIDs) == 1 {
+		if sourceIDs[0] == "" {
+			return nil
+		}
+		return sourceIDs
 	}
-	if parseFiber.hooks != nil && len(parseFiber.hooks.atoms) > 0 {
-		storeAtomIDs(parseFiber.hooks.atoms)
+
+	getCapacityHint := len(sourceIDs) + len(parseHookAtoms)
+	getAtomIDs := make([]string, 0, getCapacityHint)
+	var hasAtomIDSeen map[string]bool
+	if len(parseHookAtoms) > 0 {
+		getAtomIDs, hasAtomIDSeen = appendUniqueClonedAtomIDs(getAtomIDs, parseHookAtoms, hasAtomIDSeen, getCapacityHint)
 	}
 	if len(sourceIDs) > 0 {
-		storeAtomIDs(sourceIDs)
+		getAtomIDs, _ = appendUniqueClonedAtomIDs(getAtomIDs, sourceIDs, hasAtomIDSeen, getCapacityHint)
 	}
 	return getAtomIDs
+}
+
+// appendUniqueClonedAtomIDs appends non-empty deduplicated atom IDs, spilling to a set only past clonedSubscriptionScanLimit.
+func appendUniqueClonedAtomIDs(parseDst []string, parseSrc []string, parseSeen map[string]bool, parseCapHint int) ([]string, map[string]bool) {
+	for _, parseAtomID := range parseSrc {
+		if parseAtomID == "" {
+			continue
+		}
+		if parseSeen != nil {
+			if parseSeen[parseAtomID] {
+				continue
+			}
+		} else if slices.Contains(parseDst, parseAtomID) {
+			continue
+		}
+		parseDst = append(parseDst, parseAtomID)
+		if parseSeen == nil && len(parseDst) > clonedSubscriptionScanLimit {
+			parseSeen = make(map[string]bool, parseCapHint)
+			for _, parseKept := range parseDst {
+				parseSeen[parseKept] = true
+			}
+			continue
+		}
+		if parseSeen != nil {
+			parseSeen[parseAtomID] = true
+		}
+	}
+	return parseDst, parseSeen
 }

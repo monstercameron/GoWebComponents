@@ -166,8 +166,12 @@ func resolveAgenticScaffoldConfig(parseConfig agenticScaffoldConfig) (agenticSca
 	if filepath.IsAbs(parseDir) {
 		return agenticScaffoldConfig{}, fmt.Errorf("scaffold dir must be relative to root: %s", parseDir)
 	}
+	cleanDir := filepath.Clean(parseDir)
+	if !filepath.IsLocal(cleanDir) {
+		return agenticScaffoldConfig{}, fmt.Errorf("scaffold dir must stay within root: %s", parseDir)
+	}
 	if parsePackage == "" {
-		parsePackage = packageNameFromDir(parseDir)
+		parsePackage = packageNameFromDir(cleanDir)
 	}
 	if parseKind != "app" && !isValidGoIdentifier(parsePackage) {
 		return agenticScaffoldConfig{}, fmt.Errorf("package must be a valid Go identifier, got %q", parsePackage)
@@ -184,7 +188,7 @@ func resolveAgenticScaffoldConfig(parseConfig agenticScaffoldConfig) (agenticSca
 		rootPath:  parseAbsRoot,
 		kind:      parseKind,
 		name:      parseName,
-		dir:       filepath.Clean(parseDir),
+		dir:       cleanDir,
 		pkg:       parsePackage,
 		module:    parseModule,
 		valueType: parseValueType,
@@ -212,12 +216,19 @@ func applyAgenticScaffold(parseL launcher, parseConfig agenticScaffoldConfig) (a
 		parseSummary.OK = false
 		return parseSummary, parseErr
 	}
+	root, err := os.OpenRoot(parseConfig.rootPath)
+	if err != nil {
+		parseSummary.OK = false
+		return parseSummary, fmt.Errorf("open scaffold root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
 	parseSummary.Metadata = parsePlan.meta
 	parseSummary.Next = parsePlan.next
 	for _, parseFile := range parsePlan.files {
 		parseRel := filepath.ToSlash(parseFile.path)
-		parseAbs := filepath.Join(parseConfig.rootPath, filepath.FromSlash(parseRel))
-		if _, parseErr := os.Stat(parseAbs); parseErr == nil {
+		relOS := filepath.FromSlash(parseRel)
+		parseAbs := filepath.Join(parseConfig.rootPath, relOS)
+		if _, parseErr := root.Stat(relOS); parseErr == nil {
 			parseSummary.OK = false
 			return parseSummary, fmt.Errorf("refusing to overwrite existing scaffold file: %s", parseAbs)
 		} else if !errors.Is(parseErr, os.ErrNotExist) {
@@ -230,12 +241,16 @@ func applyAgenticScaffold(parseL launcher, parseConfig agenticScaffoldConfig) (a
 		return parseSummary, nil
 	}
 	for _, parseFile := range parsePlan.files {
-		parseAbs := filepath.Join(parseConfig.rootPath, filepath.FromSlash(parseFile.path))
-		if parseErr := os.MkdirAll(filepath.Dir(parseAbs), 0o755); parseErr != nil {
-			parseSummary.OK = false
-			return parseSummary, fmt.Errorf("create scaffold directory: %w", parseErr)
+		relOS := filepath.FromSlash(parseFile.path)
+		parseAbs := filepath.Join(parseConfig.rootPath, relOS)
+		relDir := filepath.Dir(relOS)
+		if relDir != "." {
+			if parseErr := root.MkdirAll(relDir, 0o755); parseErr != nil {
+				parseSummary.OK = false
+				return parseSummary, fmt.Errorf("create scaffold directory: %w", parseErr)
+			}
 		}
-		if parseErr := os.WriteFile(parseAbs, parseFile.content, 0o644); parseErr != nil {
+		if parseErr := root.WriteFile(relOS, parseFile.content, 0o644); parseErr != nil {
 			parseSummary.OK = false
 			return parseSummary, fmt.Errorf("write scaffold file %s: %w", parseAbs, parseErr)
 		}

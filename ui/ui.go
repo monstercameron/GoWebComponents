@@ -525,6 +525,10 @@ func (parseS State[T]) Get() T {
 	if parseS.slot.Valid() {
 		return parseS.slot.Get()
 	}
+	if parseS.get == nil {
+		var zero T
+		return zero
+	}
 	return parseS.get()
 }
 
@@ -544,6 +548,15 @@ func (parseS State[T]) Update(parseFn func(T) T) {
 		return
 	}
 	parseS.slot.Set(parseFn)
+}
+
+// Select projects a derived value from the current state value.
+func (s State[T]) Select[U any](project func(T) U) U {
+	if project == nil {
+		var zero U
+		return zero
+	}
+	return project(s.Get())
 }
 
 func (parseS State[T]) valid() bool {
@@ -905,8 +918,8 @@ func renderComponent(parseComponent interface{}, parseRawProps map[string]interf
 		return nil
 	}
 
-	parseElement, _ := parseResults[0].Interface().(*runtime.Element)
-	return parseElement
+	element, _ := reflect.TypeAssert[*runtime.Element](parseResults[0])
+	return element
 }
 
 // getComponentMeta is a core package helper.

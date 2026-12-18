@@ -1,5 +1,7 @@
 package flags
 
+import "maps"
+
 import "testing"
 
 func TestBuildSetCopiesInputs(parseT *testing.T) {
@@ -192,5 +194,31 @@ func TestRegistrySetUpdateAndHandlesUseImmutableSnapshots(parseT *testing.T) {
 	}}
 	if parseGot := parseExperimentHandle.Get(); parseGot.Variant != "variant" || !parseGot.Enabled {
 		parseT.Fatalf("ExperimentHandle.Get() = %+v", parseGot)
+	}
+}
+
+func TestSetAllFlagsAndFlagHandleJSON(t *testing.T) {
+	set := BuildSet(map[string]Flag{
+		"a": {Enabled: true, Value: `{"maxItems":25}`},
+		"b": {Enabled: false, Value: "off"},
+	}, nil)
+
+	seen := maps.Collect(set.AllFlags())
+	if len(seen) != 2 || !seen["a"].Enabled || seen["b"].Value != "off" {
+		t.Fatalf("AllFlags() yielded unexpected map: %+v", seen)
+	}
+
+	type cfg struct {
+		MaxItems int `json:"maxItems"`
+	}
+	handle := FlagHandle{get: func() Flag { return set.GetFlag("a", Flag{}) }}
+	got := handle.JSON(cfg{MaxItems: 10})
+	if got.MaxItems != 25 {
+		t.Fatalf("FlagHandle.JSON() = %+v, want MaxItems=25", got)
+	}
+
+	badHandle := FlagHandle{get: func() Flag { return Flag{Enabled: true, Value: "{invalid"} }}
+	if fallback := badHandle.JSON(cfg{MaxItems: 7}); fallback.MaxItems != 7 {
+		t.Fatalf("FlagHandle.JSON() invalid fallback = %+v, want 7", fallback)
 	}
 }

@@ -103,6 +103,14 @@ func (s scope) template() string {
 	return s.selectorTemplate
 }
 
+// buildDeclsRule constructs a multi-declaration Rule with a precomputed declHash.
+func buildDeclsRule(decls ...declaration) Rule {
+	return Rule{
+		decls:    decls,
+		declHash: hashDecls(decls),
+	}
+}
+
 // decl is the internal constructor shared by every typed property.
 func decl(property, value string) Rule {
 	return Rule{
@@ -151,16 +159,23 @@ func MarkImportant(rule Rule) Rule {
 //
 // (Pure pseudo-stacking like md(hover(x)) is direction-insensitive.)
 func applyVariant(selectorTemplate, atRule string, rules []Rule) []Rule {
-	out := make([]Rule, 0, len(rules))
-	for _, r := range rules {
+	out := make([]Rule, len(rules))
+	for i, r := range rules {
 		next := r
 		if selectorTemplate != "" {
-			next.scope.selectorTemplate = strings.ReplaceAll(r.scope.template(), "&", selectorTemplate)
+			if r.scope.selectorTemplate == "" {
+				next.scope.selectorTemplate = selectorTemplate
+			} else {
+				next.scope.selectorTemplate = strings.ReplaceAll(r.scope.selectorTemplate, "&", selectorTemplate)
+			}
 		}
 		if atRule != "" {
-			next.scope.atRules = append(append([]string{}, r.scope.atRules...), atRule)
+			atRules := make([]string, len(r.scope.atRules)+1)
+			copy(atRules, r.scope.atRules)
+			atRules[len(r.scope.atRules)] = atRule
+			next.scope.atRules = atRules
 		}
-		out = append(out, next)
+		out[i] = next
 	}
 	return out
 }

@@ -1,6 +1,11 @@
 package servercomponents
 
-import "github.com/monstercameron/GoWebComponents/v8/ui"
+import (
+	"maps"
+
+	"github.com/monstercameron/GoWebComponents/v8/internal/jsoncodec"
+	"github.com/monstercameron/GoWebComponents/v8/ui"
+)
 
 // Descriptor is the serializable server-component model shared with build tools.
 type Descriptor struct {
@@ -46,15 +51,28 @@ func Collect(parseManifest *Manifest, parseProps Props) {
 	})
 }
 
-func cloneStringMap(parseValues map[string]string) map[string]string {
-	if len(parseValues) == 0 {
+// MarshalManifest serializes a server-component manifest into deterministic JSON.
+func MarshalManifest(manifest Manifest) ([]byte, error) {
+	return jsoncodec.MarshalDeterministic(manifest)
+}
+
+// UnmarshalManifest decodes a server-component manifest strictly, rejecting unknown fields.
+func UnmarshalManifest(data []byte) (Manifest, error) {
+	if len(data) == 0 {
+		return Manifest{}, nil
+	}
+	var manifest Manifest
+	if err := jsoncodec.UnmarshalStrict(data, &manifest); err != nil {
+		return Manifest{}, err
+	}
+	return manifest, nil
+}
+
+func cloneStringMap(values map[string]string) map[string]string {
+	if len(values) == 0 {
 		return nil
 	}
-	parseCloned := make(map[string]string, len(parseValues))
-	for parseKey, parseValue := range parseValues {
-		parseCloned[parseKey] = parseValue
-	}
-	return parseCloned
+	return maps.Clone(values)
 }
 
 func cloneClientReferences(parseValues []ClientReference) []ClientReference {

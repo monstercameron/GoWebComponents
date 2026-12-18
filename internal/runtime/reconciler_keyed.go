@@ -178,7 +178,19 @@ func (parseRt *Runtime) tryReconcileKeyedChildrenInOrder(parseWipFiber *Fiber, p
 		if parseOldFiber == nil {
 			continue // trailing append candidate; only castability matters
 		}
-		if !sameFiberType(parseElem, parseOldFiber) || !hasElementFiberKeyMatch(parseElem, parseOldFiber) {
+		// Inline fast path for keyed host elements (plain string tag + non-empty fast-lane key).
+		if parseElem.Key != "" && parseOldFiber.key != "" {
+			if parseElem.Key != parseOldFiber.key {
+				return false
+			}
+			if parseS1, parseOk1 := parseElem.Type.(string); parseOk1 {
+				if parseS2, parseOk2 := parseOldFiber.typeOf.(string); !parseOk2 || parseS1 != parseS2 {
+					return false
+				}
+			} else if !sameFiberType(parseElem, parseOldFiber) {
+				return false
+			}
+		} else if !sameFiberType(parseElem, parseOldFiber) || !hasElementFiberKeyMatch(parseElem, parseOldFiber) {
 			return false
 		}
 		parseOldFiber = parseOldFiber.sibling
@@ -337,6 +349,86 @@ func (parseRt *Runtime) reconcileKeyedChildren(parseWipFiber *Fiber, parseElemen
 		}
 
 	case prefixLen <= oldEnd && prefixLen <= newEnd:
+		// Zero-map in-order subsequence fast path (pure filter / multi-delete):
+		// when the new middle window is no longer than the old window and every
+		// surviving element matches an old fiber in strictly ascending order,
+		// skip map allocation and key boxing completely.
+		if newEnd-prefixLen < oldEnd-prefixLen {
+			parseMatchOld := prefixLen
+			parseMatchNew := prefixLen
+			isPureSubsequence := true
+			for parseMatchNew <= newEnd {
+				parseElem, parseOk := parseElements[parseMatchNew].(*Element)
+				if !parseOk || parseElem == nil {
+					isPureSubsequence = false
+					break
+				}
+				parseFound := false
+				for parseMatchOld <= oldEnd {
+					parseOld := oldFibers[parseMatchOld]
+					isMatch := false
+					if parseElem.Key != "" && parseOld.key != "" {
+						if parseElem.Key == parseOld.key {
+							if parseS1, parseOk1 := parseElem.Type.(string); parseOk1 {
+								parseS2, parseOk2 := parseOld.typeOf.(string)
+								isMatch = parseOk2 && parseS1 == parseS2
+							} else {
+								isMatch = sameFiberType(parseElem, parseOld)
+							}
+						}
+					} else {
+						isMatch = sameFiberType(parseElem, parseOld) && hasElementFiberKeyMatch(parseElem, parseOld)
+					}
+					if isMatch {
+						parseFound = true
+						parseMatchOld++
+						break
+					}
+					parseMatchOld++
+				}
+				if !parseFound {
+					isPureSubsequence = false
+					break
+				}
+				parseMatchNew++
+			}
+			if isPureSubsequence {
+				parseOldIdx := prefixLen
+				for parseNewIdx := prefixLen; parseNewIdx <= newEnd; parseNewIdx++ {
+					parseElem := parseElements[parseNewIdx].(*Element)
+					for parseOldIdx <= oldEnd {
+						parseOld := oldFibers[parseOldIdx]
+						isMatch := false
+						if parseElem.Key != "" && parseOld.key != "" {
+							if parseElem.Key == parseOld.key {
+								if parseS1, parseOk1 := parseElem.Type.(string); parseOk1 {
+									parseS2, parseOk2 := parseOld.typeOf.(string)
+									isMatch = parseOk2 && parseS1 == parseS2
+								} else {
+									isMatch = sameFiberType(parseElem, parseOld)
+								}
+							}
+						} else {
+							isMatch = sameFiberType(parseElem, parseOld) && hasElementFiberKeyMatch(parseElem, parseOld)
+						}
+						parseOldIdx++
+						if isMatch {
+							appendChild(parseRt.buildUpdatedFiber(parseWipFiber, parseOld, parseElem))
+							break
+						}
+						parseOld.effectTag = effectTagDeletion
+						parseRt.deletions = append(parseRt.deletions, parseOld)
+					}
+				}
+				for ; parseOldIdx <= oldEnd; parseOldIdx++ {
+					parseOld := oldFibers[parseOldIdx]
+					parseOld.effectTag = effectTagDeletion
+					parseRt.deletions = append(parseRt.deletions, parseOld)
+				}
+				break
+			}
+		}
+
 		// General reorder/replacement inside the narrowed [prefixLen..oldEnd] window.
 		parseOldByKey := keyedFiberMapPool.Get().(map[any]*Fiber)
 		parseOldFallbackKeyed := fiberScratchSlicePool.get()

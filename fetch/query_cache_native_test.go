@@ -158,15 +158,15 @@ func TestFetchNativeInfiniteQueryLoadNextDropsResultSupersededByReload(parseT *t
 	synctest.Test(parseT, func(parseT *testing.T) {
 		installFetchTestHookContext(parseT)
 
-		var parsePageZeroCount int32
+		var parsePageZeroCount atomic.Int32
 		parseReleaseNext := make(chan struct{})
 		parseStartedNext := make(chan struct{})
-		var parseSignalOnce int32
+		var parseSignalOnce atomic.Int32
 
 		parseQuery := UseInfiniteQuery[string, int]("feed-stale", func(parseCtx context.Context, parseRequest QueryPageRequest[int]) (QueryPage[string, int], error) {
 			_ = parseCtx
 			if parseRequest.PageIndex == 0 {
-				parseN := atomic.AddInt32(&parsePageZeroCount, 1)
+				parseN := parsePageZeroCount.Add(1)
 				return QueryPage[string, int]{
 					Items:      []string{fmt.Sprintf("p0-%d", parseN)},
 					NextCursor: 1,
@@ -175,7 +175,7 @@ func TestFetchNativeInfiniteQueryLoadNextDropsResultSupersededByReload(parseT *t
 			}
 			// The LoadNext page: signal in-flight once, then block so the test can
 			// supersede it with a Reload.
-			if atomic.CompareAndSwapInt32(&parseSignalOnce, 0, 1) {
+			if parseSignalOnce.CompareAndSwap(0, 1) {
 				close(parseStartedNext)
 			}
 			<-parseReleaseNext
@@ -188,10 +188,10 @@ func TestFetchNativeInfiniteQueryLoadNextDropsResultSupersededByReload(parseT *t
 			return parseState.Ready && !parseState.Loading && len(parseState.Items) == 1
 		})
 
-		parseQuery.LoadNext()   // captures load gen, blocks in the loader
-		<-parseStartedNext      // the page load is in flight
+		parseQuery.LoadNext() // captures load gen, blocks in the loader
+		<-parseStartedNext    // the page load is in flight
 
-		parseQuery.Reload()     // supersedes it: bumps requestSeq, reloads page 0 as p0-2
+		parseQuery.Reload() // supersedes it: bumps requestSeq, reloads page 0 as p0-2
 		waitFetchTestCondition(parseT, 2*time.Second, func() bool {
 			parseState := parseQuery.Get()
 			return parseState.Ready && !parseState.Loading && len(parseState.Items) == 1 && parseState.Items[0] == "p0-2"

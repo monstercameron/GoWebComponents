@@ -23,7 +23,7 @@ func TestSpringNaNDtDoesNotPoison(parseT *testing.T) {
 func TestSpringStaysFiniteForStiffLightConfig(parseT *testing.T) {
 	parseS := NewSpring(SpringConfig{Stiffness: 50000, Damping: 200, Mass: 0.1}, 0)
 	parseS.SetTarget(1)
-	for parseI := 0; parseI < 600; parseI++ {
+	for parseI := range 600 {
 		parseS.Step(0.016)
 		if math.IsNaN(parseS.Position()) || math.IsInf(parseS.Position(), 0) || math.Abs(parseS.Position()) > 10 {
 			parseT.Fatalf("diverged at frame %d: pos=%v", parseI, parseS.Position())

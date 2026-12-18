@@ -310,6 +310,19 @@ func (parseL launcher) applyPrerenderExport(applyConfig prerenderConfig) (preren
 
 // applyPrerenderAssets copies selected asset directories into the output directory.
 func applyPrerenderAssets(applyRootPath string, applyOutDir string, applyAssetDirs []string) ([]string, error) {
+	if len(applyAssetDirs) == 0 {
+		return []string{}, nil
+	}
+	sourceRoot, err := os.OpenRoot(applyRootPath)
+	if err != nil {
+		return nil, fmt.Errorf("open prerender root: %w", err)
+	}
+	defer func() { _ = sourceRoot.Close() }()
+	outRoot, err := os.OpenRoot(applyOutDir)
+	if err != nil {
+		return nil, fmt.Errorf("open prerender output directory: %w", err)
+	}
+	defer func() { _ = outRoot.Close() }()
 	applyCopied := []string{}
 	for _, applyAssetDir := range applyAssetDirs {
 		applyWalkErr := filepath.WalkDir(applyAssetDir, func(applyPath string, applyEntry fs.DirEntry, applyEntryErr error) error {
@@ -323,17 +336,20 @@ func applyPrerenderAssets(applyRootPath string, applyOutDir string, applyAssetDi
 			if applyRelativeErr != nil {
 				return applyRelativeErr
 			}
-			applyTargetPath := filepath.Join(applyOutDir, applyRelativePath)
-			if applyMkdirErr := os.MkdirAll(filepath.Dir(applyTargetPath), 0755); applyMkdirErr != nil {
-				return applyMkdirErr
+			relDir := filepath.Dir(applyRelativePath)
+			if relDir != "." {
+				if applyMkdirErr := outRoot.MkdirAll(relDir, 0755); applyMkdirErr != nil {
+					return applyMkdirErr
+				}
 			}
-			applyBytes, applyReadErr := os.ReadFile(applyPath)
+			applyBytes, applyReadErr := sourceRoot.ReadFile(applyRelativePath)
 			if applyReadErr != nil {
 				return applyReadErr
 			}
-			if applyWriteErr := os.WriteFile(applyTargetPath, applyBytes, 0644); applyWriteErr != nil {
+			if applyWriteErr := outRoot.WriteFile(applyRelativePath, applyBytes, 0644); applyWriteErr != nil {
 				return applyWriteErr
 			}
+			applyTargetPath := filepath.Join(applyOutDir, applyRelativePath)
 			applyCopied = append(applyCopied, filepath.ToSlash(applyTargetPath))
 			return nil
 		})

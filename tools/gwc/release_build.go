@@ -321,6 +321,8 @@ func resolveBuildProfile(parseProfile string) (buildProfile, error) {
 		return buildProfile{Name: "benchmark", Toolchain: "go", Target: "js/wasm", Trimpath: true, Ldflags: "-s -w", BuildVCS: "false", Tags: "production"}, nil
 	case "release", "production", "prod":
 		return buildProfile{Name: "release", Toolchain: "go", Target: "js/wasm", Trimpath: true, Ldflags: "-s -w", BuildVCS: "false", Tags: "production"}, nil
+	case "slim", "release-slim", "size":
+		return buildProfile{Name: "slim", Toolchain: "go", Target: "js/wasm", Trimpath: true, Ldflags: "-s -w", BuildVCS: "false", Tags: "production,gwc_nocbor,gwc_norawhtml"}, nil
 	case "tinygo", "tiny", "tinygo-release":
 		return buildProfile{Name: "tinygo", Toolchain: "tinygo", Target: "wasm", Opt: "z", Tags: "production"}, nil
 	default:

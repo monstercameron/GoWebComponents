@@ -139,13 +139,11 @@ func TestLazyBundleLoadsEachLocaleOnceUnderConcurrency(parseT *testing.T) {
 
 	var parseGroup sync.WaitGroup
 	for range 8 {
-		parseGroup.Add(1)
-		go func() {
-			defer parseGroup.Done()
+		parseGroup.Go(func() {
 			if parseErr := parseLazy.EnsureLocale("fr"); parseErr != nil {
 				parseT.Error(parseErr)
 			}
-		}()
+		})
 	}
 	time.Sleep(50 * time.Millisecond)
 	close(parseRelease)

@@ -34,9 +34,8 @@ func runWasmExec(nodePath string, scriptPath string, args []string, stdin io.Rea
 	if parseErr == nil {
 		return 0
 	}
-	var parseExit *exec.ExitError
-	if errors.As(parseErr, &parseExit) {
-		return parseExit.ExitCode()
+	if exitErr, ok := errors.AsType[*exec.ExitError](parseErr); ok {
+		return exitErr.ExitCode()
 	}
 	fmt.Fprintf(stderr, "gowasmexec: %v\n", parseErr)
 	return 1

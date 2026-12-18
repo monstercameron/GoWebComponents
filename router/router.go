@@ -34,7 +34,6 @@ const (
 )
 
 // Component is a type alias for component functions used in routing.
-type Attrs = map[string]interface{}
 type Element = runtime.Element
 type Component = func(Attrs) *Element
 
@@ -343,23 +342,6 @@ type Navigator struct {
 type Revalidator struct {
 	revalidate func()
 	loading    func() bool
-}
-
-// Query provides read-only access to parsed query values.
-type Query struct {
-	values url.Values
-}
-
-// SearchParams provides query values plus navigation helpers that preserve the current path.
-type SearchParams struct {
-	values   url.Values
-	navigate func(url.Values)
-	replace  func(url.Values)
-}
-
-// Params provides read-only access to matched route params.
-type Params struct {
-	values map[string]string
 }
 
 // RouteInspection summarizes the currently active route.

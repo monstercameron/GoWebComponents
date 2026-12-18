@@ -6,29 +6,74 @@ import (
 	"github.com/monstercameron/GoWebComponents/v8/internal/runtime"
 )
 
-// createErrorBoundaryElement is a core package helper.
+// createErrorBoundaryElement builds an error-boundary element from typed or untyped props.
 func createErrorBoundaryElement(parseBoundary runtimeErrorBoundaryComponent, parseRawProps any) Node {
-	parseRuntimeBoundary := parseBoundary.runtimeErrorBoundary()
-	if parseRuntimeBoundary == nil {
+	runtimeBoundary := parseBoundary.runtimeErrorBoundary()
+	if runtimeBoundary == nil {
 		return nil
 	}
 
-	parsePropsMap := map[string]any{}
-	if parseFallback, parseOk := extractErrorBoundaryFallback(parseRawProps); parseOk {
-		parsePropsMap["fallback"] = parseFallback
-	}
-	if parseFallback2, parseOk2 := extractErrorBoundaryErrorFallback(parseRawProps); parseOk2 {
-		parsePropsMap["errorFallback"] = parseFallback2
-	}
-	if parseOnError, parseOk3 := extractErrorBoundaryOnError(parseRawProps); parseOk3 {
-		parsePropsMap["onError"] = parseOnError
-	}
-	if parseKeys := extractErrorBoundaryResetKeys(parseRawProps); len(parseKeys) > 0 {
-		parsePropsMap["resetKeys"] = parseKeys
+	switch props := parseRawProps.(type) {
+	case ErrorBoundaryProps:
+		return createTypedErrorBoundaryElement(runtimeBoundary, &props)
+	case *ErrorBoundaryProps:
+		if props == nil {
+			return runtime.CreateElementOwned(runtimeBoundary, map[string]any{})
+		}
+		return createTypedErrorBoundaryElement(runtimeBoundary, props)
 	}
 
-	parseChildren := extractErrorBoundaryChildren(parseRawProps)
-	return runtime.CreateElementOwned(parseRuntimeBoundary, parsePropsMap, parseChildren...)
+	propsMap := map[string]any{}
+	if fallback, ok := extractErrorBoundaryFallback(parseRawProps); ok {
+		propsMap["fallback"] = fallback
+	}
+	if fallback, ok := extractErrorBoundaryErrorFallback(parseRawProps); ok {
+		propsMap["errorFallback"] = fallback
+	}
+	if onError, ok := extractErrorBoundaryOnError(parseRawProps); ok {
+		propsMap["onError"] = onError
+	}
+	if keys := extractErrorBoundaryResetKeys(parseRawProps); len(keys) > 0 {
+		propsMap["resetKeys"] = keys
+	}
+
+	children := extractErrorBoundaryChildren(parseRawProps)
+	return runtime.CreateElementOwned(runtimeBoundary, propsMap, children...)
+}
+
+// createTypedErrorBoundaryElement builds an error-boundary element from ErrorBoundaryProps without reflection.
+func createTypedErrorBoundaryElement(runtimeBoundary *runtime.ErrorBoundaryType, props *ErrorBoundaryProps) Node {
+	propsMap := map[string]any{}
+	if props.Fallback != nil {
+		propsMap["fallback"] = props.Fallback
+	}
+	if props.ErrorFallback != nil {
+		propsMap["errorFallback"] = props.ErrorFallback
+	}
+	if props.OnError != nil {
+		propsMap["onError"] = props.OnError
+	}
+	if len(props.ResetKeys) > 0 {
+		propsMap["resetKeys"] = props.ResetKeys
+	}
+	children := coalesceTypedChildren(props.Child, props.Children)
+	return runtime.CreateElementOwned(runtimeBoundary, propsMap, children...)
+}
+
+// coalesceTypedChildren flattens typed Child and Children fields into an ordered []any without reflection.
+func coalesceTypedChildren(child Node, children []Node) []any {
+	if child == nil && len(children) == 0 {
+		return nil
+	}
+	capacity := len(children)
+	if child != nil {
+		capacity++
+	}
+	out := make([]any, 0, capacity)
+	if child != nil {
+		out = append(out, child)
+	}
+	return appendNonNilNodes(out, children)
 }
 
 // extractErrorBoundaryFallback is a core package helper.
@@ -36,8 +81,16 @@ func extractErrorBoundaryFallback(parseRawProps any) (Node, bool) {
 	if parseRawProps == nil {
 		return nil, false
 	}
-	if parseProps, parseOk := parseRawProps.(map[string]any); parseOk {
-		return mapBoundaryNode(parseProps, "fallback", "Fallback")
+	switch props := parseRawProps.(type) {
+	case map[string]any:
+		return mapBoundaryNode(props, "fallback", "Fallback")
+	case ErrorBoundaryProps:
+		return props.Fallback, props.Fallback != nil
+	case *ErrorBoundaryProps:
+		if props == nil {
+			return nil, false
+		}
+		return props.Fallback, props.Fallback != nil
 	}
 	parseValue := dereferenceStructValue(parseRawProps)
 	if !parseValue.IsValid() {
@@ -47,8 +100,8 @@ func extractErrorBoundaryFallback(parseRawProps any) (Node, bool) {
 	if !parseField.IsValid() || !parseField.CanInterface() {
 		return nil, false
 	}
-	parseFallback, parseOk2 := parseField.Interface().(*runtime.Element)
-	return parseFallback, parseOk2 && parseFallback != nil
+	fallback, ok := reflect.TypeAssert[*runtime.Element](parseField)
+	return fallback, ok && fallback != nil
 }
 
 // extractErrorBoundaryErrorFallback is a core package helper.
@@ -56,8 +109,16 @@ func extractErrorBoundaryErrorFallback(parseRawProps any) (func(error, func()) N
 	if parseRawProps == nil {
 		return nil, false
 	}
-	if parseProps, parseOk := parseRawProps.(map[string]any); parseOk {
-		return mapBoundaryFallback(parseProps, "errorFallback", "ErrorFallback")
+	switch props := parseRawProps.(type) {
+	case map[string]any:
+		return mapBoundaryFallback(props, "errorFallback", "ErrorFallback")
+	case ErrorBoundaryProps:
+		return props.ErrorFallback, props.ErrorFallback != nil
+	case *ErrorBoundaryProps:
+		if props == nil {
+			return nil, false
+		}
+		return props.ErrorFallback, props.ErrorFallback != nil
 	}
 	parseValue := dereferenceStructValue(parseRawProps)
 	if !parseValue.IsValid() {
@@ -67,8 +128,8 @@ func extractErrorBoundaryErrorFallback(parseRawProps any) (func(error, func()) N
 	if !parseField.IsValid() || !parseField.CanInterface() {
 		return nil, false
 	}
-	parseFallback, parseOk2 := parseField.Interface().(func(error, func()) *runtime.Element)
-	return parseFallback, parseOk2 && parseFallback != nil
+	fallback, ok := reflect.TypeAssert[func(error, func()) *runtime.Element](parseField)
+	return fallback, ok && fallback != nil
 }
 
 // extractErrorBoundaryOnError is a core package helper.
@@ -76,8 +137,16 @@ func extractErrorBoundaryOnError(parseRawProps any) (func(error), bool) {
 	if parseRawProps == nil {
 		return nil, false
 	}
-	if parseProps, parseOk := parseRawProps.(map[string]any); parseOk {
-		return mapBoundaryOnError(parseProps, "onError", "OnError")
+	switch props := parseRawProps.(type) {
+	case map[string]any:
+		return mapBoundaryOnError(props, "onError", "OnError")
+	case ErrorBoundaryProps:
+		return props.OnError, props.OnError != nil
+	case *ErrorBoundaryProps:
+		if props == nil {
+			return nil, false
+		}
+		return props.OnError, props.OnError != nil
 	}
 	parseValue := dereferenceStructValue(parseRawProps)
 	if !parseValue.IsValid() {
@@ -87,8 +156,8 @@ func extractErrorBoundaryOnError(parseRawProps any) (func(error), bool) {
 	if !parseField.IsValid() || !parseField.CanInterface() {
 		return nil, false
 	}
-	parseOnError, parseOk2 := parseField.Interface().(func(error))
-	return parseOnError, parseOk2 && parseOnError != nil
+	onError, ok := reflect.TypeAssert[func(error)](parseField)
+	return onError, ok && onError != nil
 }
 
 // extractErrorBoundaryResetKeys is a core package helper.
@@ -96,13 +165,21 @@ func extractErrorBoundaryResetKeys(parseRawProps any) []any {
 	if parseRawProps == nil {
 		return nil
 	}
-	if parseProps, parseOk := parseRawProps.(map[string]any); parseOk {
-		for _, parseKey := range []string{"resetKeys", "ResetKeys"} {
-			if parseKeys, parseOk2 := parseProps[parseKey].([]any); parseOk2 {
-				return parseKeys
+	switch props := parseRawProps.(type) {
+	case map[string]any:
+		for _, key := range []string{"resetKeys", "ResetKeys"} {
+			if keys, ok := props[key].([]any); ok {
+				return keys
 			}
 		}
 		return nil
+	case ErrorBoundaryProps:
+		return props.ResetKeys
+	case *ErrorBoundaryProps:
+		if props == nil {
+			return nil
+		}
+		return props.ResetKeys
 	}
 	parseValue := dereferenceStructValue(parseRawProps)
 	if !parseValue.IsValid() {
@@ -112,13 +189,22 @@ func extractErrorBoundaryResetKeys(parseRawProps any) []any {
 	if !parseField.IsValid() || !parseField.CanInterface() {
 		return nil
 	}
-	parseKeys2, _ := parseField.Interface().([]any)
-	return parseKeys2
+	keys, _ := reflect.TypeAssert[[]any](parseField)
+	return keys
 }
 
 // extractErrorBoundaryChildren resolves the ErrorBoundary's Child/Children props. The shared
 // coalesceChildren helper does the work (one extraction implementation across all boundaries).
 func extractErrorBoundaryChildren(parseRawProps any) []any {
+	switch props := parseRawProps.(type) {
+	case ErrorBoundaryProps:
+		return coalesceTypedChildren(props.Child, props.Children)
+	case *ErrorBoundaryProps:
+		if props == nil {
+			return nil
+		}
+		return coalesceTypedChildren(props.Child, props.Children)
+	}
 	return coalesceChildren(parseRawProps)
 }
 

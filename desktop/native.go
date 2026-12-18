@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -85,7 +86,7 @@ func ParseFeaturePolicy(parseValue string) (FeaturePolicy, error) {
 		parsePolicy.parseAll = true
 		return parsePolicy, nil
 	}
-	for _, parseName := range strings.Split(parseValue, ",") {
+	for parseName := range strings.SplitSeq(parseValue, ",") {
 		parseFeature := Feature(strings.TrimSpace(parseName))
 		if !isNativeFeature(parseFeature) {
 			return FeaturePolicy{}, fmt.Errorf("unknown desktop feature %q", parseName)
@@ -129,12 +130,7 @@ var nativeFeatures = []Feature{FileDialogs, Clipboard, MessageDialogs, WindowCon
 
 // isNativeFeature reports whether a feature is known to this contract.
 func isNativeFeature(parseFeature Feature) bool {
-	for _, parseKnown := range nativeFeatures {
-		if parseKnown == parseFeature {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(nativeFeatures, parseFeature)
 }
 
 // ClipboardWriteRequest carries explicit text to the native clipboard.
@@ -199,12 +195,7 @@ func validateMessageRequest(request MessageRequest) error {
 
 // messageHasButton reports whether a bounded dialog button is present.
 func messageHasButton(parseButtons []string, parseButton string) bool {
-	for _, parseValue := range parseButtons {
-		if parseValue == parseButton {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(parseButtons, parseButton)
 }
 
 // validateMessageReply checks that a native result belongs to its requested button family.

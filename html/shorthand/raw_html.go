@@ -1,3 +1,5 @@
+//go:build !gwc_norawhtml
+
 package shorthand
 
 import (

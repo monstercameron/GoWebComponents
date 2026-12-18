@@ -158,18 +158,21 @@ type Fiber struct {
 // behind a lazily allocated pointer trims Fiber by 144 bytes (over two cache
 // lines) and shrinks mount slabs by ~34%.
 type fiberCold struct {
-	eventCallbacks    []EventHandler
-	renderDurationNs  int64
-	diffDurationNs    int64
-	commitDurationNs  int64
-	effectDurationNs  int64
-	cleanupDurationNs int64
-	boundaryError     error
-	boundaryPhase     string
-	asyncSuspension   *Suspension
-	asyncWait         <-chan struct{}
-	reactiveAtomID    string
-	reactiveSourceIDs []string
+	eventCallbacks            []EventHandler
+	renderDurationNs          int64
+	diffDurationNs            int64
+	commitDurationNs          int64
+	effectDurationNs          int64
+	cleanupDurationNs         int64
+	boundaryError             error
+	boundaryPhase             string
+	boundaryRecoveryCount     int
+	boundaryRecoveredThisPass bool
+	asyncSuspension           *Suspension
+	asyncWait                 <-chan struct{}
+	asyncStop                 chan struct{}
+	reactiveAtomID            string
+	reactiveSourceIDs         []string
 }
 
 // ensureCold returns the fiber's cold storage block, allocating it lazily on first write.
@@ -234,6 +237,30 @@ func (f *Fiber) getAsyncWait() <-chan struct{} {
 		return nil
 	}
 	return f.cold.asyncWait
+}
+
+// getAsyncStop returns the fiber's async suspension watcher cancellation channel, if any.
+func (f *Fiber) getAsyncStop() chan struct{} {
+	if f == nil || f.cold == nil {
+		return nil
+	}
+	return f.cold.asyncStop
+}
+
+// getBoundaryRecoveryCount returns the fiber's consecutive error-boundary recovery count.
+func (f *Fiber) getBoundaryRecoveryCount() int {
+	if f == nil || f.cold == nil {
+		return 0
+	}
+	return f.cold.boundaryRecoveryCount
+}
+
+// hasBoundaryRecoveredThisPass reports whether this fiber caught an error in the active render/commit pass.
+func (f *Fiber) hasBoundaryRecoveredThisPass() bool {
+	if f == nil || f.cold == nil {
+		return false
+	}
+	return f.cold.boundaryRecoveredThisPass
 }
 
 // getRenderDurationNs returns the recorded render duration in nanoseconds.
@@ -353,6 +380,7 @@ type memoizedValue struct {
 	deps         []any
 	singleDep    any
 	hasSingleDep bool
+	initialized  bool
 }
 
 type singleEffectDependency struct {
@@ -380,8 +408,9 @@ type HotReloadMemoSnapshot struct {
 
 // callbackValue stores a memoized callback function with its dependencies
 type callbackValue struct {
-	fn   any
-	deps []any
+	fn          any
+	deps        []any
+	initialized bool
 }
 
 type atomAccessorValue struct {

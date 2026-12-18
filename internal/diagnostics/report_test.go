@@ -248,3 +248,27 @@ func TestWriteHTTPErrorVerboseWritesFullReport(parseT *testing.T) {
 		parseT.Fatalf("default WriteHTTPError must not leak the stack, got %q", parseDefault.Body.String())
 	}
 }
+
+func TestReportIncludesCorrelationAndTraceIDsWhenSet(t *testing.T) {
+	report := Build(Options{
+		Summary:       "timeout",
+		Code:          "GWC-TRACE-TEST",
+		Headline:      "downstream timeout",
+		CorrelationID: " corr-789 ",
+		TraceID:       " 0123456789abcdef0123456789abcdef ",
+		SpanID:        " 0123456789abcdef ",
+	})
+	if report.CorrelationID != "corr-789" || report.TraceID != "0123456789abcdef0123456789abcdef" || report.SpanID != "0123456789abcdef" {
+		t.Fatalf("unexpected correlation/trace fields: %+v", report)
+	}
+	formatted := report.Formatted()
+	for _, want := range []string{
+		"correlation_id: corr-789",
+		"trace_id: 0123456789abcdef0123456789abcdef",
+		"span_id: 0123456789abcdef",
+	} {
+		if !strings.Contains(formatted, want) {
+			t.Fatalf("Formatted() missing %q: %s", want, formatted)
+		}
+	}
+}

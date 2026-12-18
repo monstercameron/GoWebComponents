@@ -1,6 +1,8 @@
 package hookcheck
 
 import (
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -373,5 +375,56 @@ func List(items []int) {
 		if parseFinding.Kind == KindInlineHandler {
 			t.Fatalf("unexpected inline-handler finding: %v", parseFinding)
 		}
+	}
+}
+
+func TestCheckASTFileAndTokenPos(t *testing.T) {
+	if findings := CheckASTFile(nil, nil, nil); len(findings) != 0 {
+		t.Fatalf("expected nil input to produce no findings, got %v", findings)
+	}
+
+	src := []byte(`package p
+
+func List(items []int, show bool) {
+	for range items {
+		_ = ui.UseState(0)
+		_ = html.Button(html.OnClick(func() {}))
+	}
+	if show {
+		//hookcheck:ignore
+		_ = UseRef(0)
+	}
+}
+`)
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "virtual.go", src, parser.ParseComments|parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("parse AST: %v", err)
+	}
+
+	findings := CheckASTFile(fset, file, src)
+	if len(findings) != 2 {
+		t.Fatalf("expected 2 findings from CheckASTFile, got %+v", findings)
+	}
+
+	// Verify both findings carry valid token spans matching their recorded Positions.
+	for _, f := range findings {
+		if !f.TokenPos.IsValid() || !f.TokenEnd.IsValid() || f.TokenEnd <= f.TokenPos {
+			t.Fatalf("expected valid non-empty TokenPos..TokenEnd range, got %+v", f)
+		}
+		gotPos := fset.Position(f.TokenPos)
+		if gotPos != f.Pos {
+			t.Fatalf("fset.Position(TokenPos) = %+v, want %+v", gotPos, f.Pos)
+		}
+	}
+	if findings[0].Hook != "UseState" || findings[0].Kind != KindLoop {
+		t.Fatalf("expected first finding to be loop UseState, got %+v", findings[0])
+	}
+	if findings[1].Hook != "html.OnClick" || findings[1].Kind != KindInlineHandler {
+		t.Fatalf("expected second finding to be inline-handler html.OnClick, got %+v", findings[1])
+	}
+	spanText := string(src[fset.Position(findings[0].TokenPos).Offset:fset.Position(findings[0].TokenEnd).Offset])
+	if spanText != "ui.UseState(0)" {
+		t.Fatalf("unexpected token span text %q", spanText)
 	}
 }

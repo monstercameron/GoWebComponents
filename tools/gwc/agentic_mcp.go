@@ -201,7 +201,7 @@ func executeMCPToolCall(parseL launcher, parseParams json.RawMessage) (map[strin
 	if !parseOK {
 		return nil, fmt.Errorf("unknown gwc MCP tool %q", parseCall.Name)
 	}
-	parseArguments := mcpGwcToolArguments{JSON: boolPtr(true)}
+	parseArguments := mcpGwcToolArguments{JSON: new(true)}
 	if len(parseCall.Arguments) > 0 {
 		if parseErr := json.Unmarshal(parseCall.Arguments, &parseArguments); parseErr != nil {
 			return nil, fmt.Errorf("decode gwc tool arguments: %w", parseErr)
@@ -318,9 +318,4 @@ func buildMCPErrorResponse(parseID json.RawMessage, parseCode int, parseMessage 
 		ID:      parseID,
 		Error:   &mcpError{Code: parseCode, Message: parseMessage},
 	}
-}
-
-// boolPtr returns a pointer to a bool literal for default MCP args.
-func boolPtr(parseValue bool) *bool {
-	return &parseValue
 }
