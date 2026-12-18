@@ -1,5 +1,28 @@
 # Changelog
 
+## v8.1.0 — Go 1.23–1.28 adoption, microarchitecture overhaul, crash/observability hardening, and Chromium DOM speedup
+
+Version 8.1.0 is a backwards-compatible minor release on the `v8` module path (`tools/api_compat_guard` passes for both native and `js/wasm`) that adopts Go 1.23–1.28 standard library and language features, overhauls the browser rendering microarchitecture and JS/Wasm bridge, hardens crash containment and observability across runtime/SSR/server functions, and resolves all Go 1.28 `sqlrowserr` findings. The toolchain pin advances to `go1.27.5` (`go 1.27.0` language floor).
+
+### Highlights
+
+- **Rendering microarchitecture & JS/Wasm bridge (`__gwcBatchV2`):**
+  - Replaced `WeakRef` + `FinalizationRegistry` node bookkeeping with direct `refs[]` indexing, lazy `ensureValue()`, O(1) `batchID` equality, unified ASCII varint mutation opcodes (`a`/`c`/`r`/`t`/`x`/`f`), O(N) `firstChild`/`nextSibling` child binding (`__gwcBindChildrenByID`), single-call `__gwcAppendHTMLByID`, and `__gwcRemoveTailByID`.
+  - Replaced eager render-time DOM binding with lazy commit-time `bindNeededSerializedChildren` (0 bridge calls on refreshes and trailing appends), added `[256]uint8` HTML-escape lookup tables and pooled mount buffers, unwrapped single-child pass-through component wrappers for `AppendHTMLFragment`, and skipped clean subtrees/childless leaves in `workLoop` and `commitWorkFiber`.
+  - Added a zero-map two-pointer in-order subsequence keyed reconciler for list filtering, recycled `childrenSlab`/`hooksSlab` pools, positional compact host-attribute diffing, compiled zero-reflection struct equality plans in `ui.Typed`, pointer-based `tagPtr` HTML constructors, and bitwise-OR prop/event scans.
+  - Fixed 0-dependency `GoUseMemo`/`GoUseMemoFor`/`GoUseCallback` recomputation via `initialized bool` (0 extra bytes) and consolidated per-effect `defer recover()` into a single `defer` per fiber. `unsafe.Sizeof(Fiber{})` stays bounded at `<= 264` bytes.
+- **Measured Chromium performance (Example 201 vs production React 19.2.4, 7 iterations / 2 warmups / seed 20101 on `windows/arm64`):**
+  - On `go1.27.5`: Worker-Relevant DOM Score improved from **18 → 24** (+33%), Full-Surface from **20 → 24** (+20%), with `Primitive Render` at **3.87 ms vs 6.29 ms** (**1.62× faster than React 19.2.4**).
+  - Compiled with `go1.28rc1`: Worker-Relevant DOM Score reached **46 vs 43** (+7.0% faster than React 19.2.4; **2.56×** vs baseline), Full-Surface reached **41 vs 37** (+10.8% faster than React 19.2.4; **2.05×** vs baseline), winning **12 of 19** scenarios (up to **2.37×** faster on `Primitive Render` and **2.12×** faster on `Core Stress Update`), while shrinking `render-benchmark.wasm` from **7.26 MB → 6.87 MB (-5.5%)**.
+- **Go 1.23–1.28 API & ergonomic upgrades:**
+  - **Generic methods (Go 1.27):** `query.Cache` (`Fetch[T]`, `SWR[T]`, `Mutate[T]`, `MutateAsync[T]`, `Snapshot[T]`, `PeekAs[T]`, `SetTyped[T]`), `query.Result[T].Map[U]`, `state.Snapshot` (`GetAs[T]`, `GetKey[T]`, `SetKey[T]`), `Signal[T].Derive[U]` / `ComputedSignal[T].Derive[U]`, `router.Query.As[V]` / `SearchParams.As[V]` / `SearchParams.Decode[T]` / `Location.ParamAs[V]` / `Location.DecodeQuery[T]` / `Attrs.As[T]`, `fetch.Result.JSON[T]` / `Query[T].Select[U]`, and `ui.State[T].Select[U]`.
+  - **Typed UI & iterator helpers (`iter`):** `ui.CreateElementTyped[P]`, `ui.Context[T].Provide`, `html.MapSeq` / `MapKeyedSeq` / `FlatMapSeq` / `FilterMapSeq`, `router` `Params.All()` / `Query.All()` / `SearchParams.All()`, and `trace.Recorder.All()` (0 allocs).
+  - **Stdlib UUIDv7 (`uuid`), `encoding/json/v2`, `os.OpenRoot`, & `http.CrossOriginProtection`:** UUIDv7 IDs in `trace.NewCorrelationID`, `fetch` mutation IDs, and `localfirst.NewClientID` / `NewAutoReplica` / `NewAutoText`; `http.CrossOriginProtection`, streaming `encoding/json/v2` decoding (`RejectUnknownMembers`), `Handler[Req, Resp]` + `WithMiddleware`/`WithTimeout`/`Client`/`CallWith` in `serverfn`; `os.OpenRoot` confinement in `prerender` and `tools/gwc`; optional `gwc_no_raw_html` build-tag lockdown and CBOR SSR bootstrap support.
+- **Crash protection, logging, observability & deterministic testing:**
+  - Hardened runtime render-phase convergence recovery, added `ErrorBoundary` consecutive-recovery circuit breaker (max 10 before escalating), cancelled unmounted `AsyncBoundary` watcher goroutines, preserved commit/effect/cleanup panic fiber context, scrubbed secrets in panic reports, and isolated streaming SSR boundary fallbacks.
+  - Added `logging.NewSlogHandler`, `logging.SetSinks` (`slog.MultiHandler`), and `logging.EnableInlineSecretRedaction`; added `diagnostics.FlightRecorder`, `InspectGoroutineLeaks`, `InspectProcessMemory`, and `gcpacing.PauseBudgetGuard`.
+  - Added `testkit/async` (`testing/synctest` `Bubble` + `goroutineleak` assertions), migrated flaky sleep-based concurrency tests across `projection`, `agentbridge`, `kvstate`, `interop`, and `plugin`, and resolved all 20 Go 1.28 `sqlrowserr` checks across `examples/server/atlas-commerce-os/server/db` and `examples/testing/v5-load-harness`.
+
 ## v8.0.0 — dependency slimming, core rendering overhaul, and toolchain cleanup
 
 Version 8 moves the module path from `github.com/monstercameron/GoWebComponents/v7`
