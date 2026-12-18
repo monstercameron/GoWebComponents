@@ -40,8 +40,8 @@ func patternShadows(parseEarlier, parseLater string) bool {
 // shadowConcretePath builds a representative concrete path for a pattern, filling
 // :param segments and a trailing * with distinctive sentinels.
 func shadowConcretePath(parsePattern string) string {
-	if strings.HasSuffix(parsePattern, "*") {
-		parsePrefix := strings.TrimSuffix(parsePattern, "*")
+	if before, ok := strings.CutSuffix(parsePattern, "*"); ok {
+		parsePrefix := before
 		parsePrefix = strings.TrimSuffix(parsePrefix, "/")
 		return parsePrefix + "/" + shadowWildToken
 	}
@@ -57,8 +57,8 @@ func shadowConcretePath(parsePattern string) string {
 // shadowPatternMatches mirrors matchRoutePattern's match decision (bool only),
 // build-tag-free so it can run under both native and wasm.
 func shadowPatternMatches(parsePattern, parsePath string) bool {
-	if strings.HasSuffix(parsePattern, "*") {
-		parsePrefix := strings.TrimSuffix(parsePattern, "*")
+	if before, ok := strings.CutSuffix(parsePattern, "*"); ok {
+		parsePrefix := before
 		parsePrefix = strings.TrimSuffix(parsePrefix, "/")
 		if parsePrefix == "" {
 			return true

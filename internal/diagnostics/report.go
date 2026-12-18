@@ -33,6 +33,9 @@ type Report struct {
 	Runtime         string
 	Next            string
 	Docs            string
+	CorrelationID   string
+	TraceID         string
+	SpanID          string
 	AppFrames       []string
 	FrameworkFrames []string
 	PlatformFrames  []string
@@ -46,19 +49,25 @@ type Options struct {
 	Runtime       string
 	Next          string
 	Docs          string
+	CorrelationID string
+	TraceID       string
+	SpanID        string
 	SkipFunctions []string
 }
 
 // Build constructs a Report from the given Options, capturing and classifying a stack trace.
 func Build(parseOptions Options) Report {
 	parseReport := Report{
-		Summary:  strings.TrimSpace(parseOptions.Summary),
-		Code:     strings.TrimSpace(parseOptions.Code),
-		Headline: strings.TrimSpace(parseOptions.Headline),
-		Path:     strings.TrimSpace(parseOptions.Path),
-		Runtime:  strings.TrimSpace(parseOptions.Runtime),
-		Next:     strings.TrimSpace(parseOptions.Next),
-		Docs:     strings.TrimSpace(parseOptions.Docs),
+		Summary:       strings.TrimSpace(parseOptions.Summary),
+		Code:          strings.TrimSpace(parseOptions.Code),
+		Headline:      strings.TrimSpace(parseOptions.Headline),
+		Path:          strings.TrimSpace(parseOptions.Path),
+		Runtime:       strings.TrimSpace(parseOptions.Runtime),
+		Next:          strings.TrimSpace(parseOptions.Next),
+		Docs:          strings.TrimSpace(parseOptions.Docs),
+		CorrelationID: strings.TrimSpace(parseOptions.CorrelationID),
+		TraceID:       strings.TrimSpace(parseOptions.TraceID),
+		SpanID:        strings.TrimSpace(parseOptions.SpanID),
 	}
 	if parseReport.Summary == "" {
 		parseReport.Summary = "error without message"
@@ -111,6 +120,15 @@ func (parseReport Report) Formatted() string {
 		"next: "+strings.TrimSpace(parseReport.Next),
 		"docs: "+strings.TrimSpace(parseReport.Docs),
 	)
+	if correlationID := strings.TrimSpace(parseReport.CorrelationID); correlationID != "" {
+		parseLines = append(parseLines, "correlation_id: "+correlationID)
+	}
+	if traceID := strings.TrimSpace(parseReport.TraceID); traceID != "" {
+		parseLines = append(parseLines, "trace_id: "+traceID)
+	}
+	if spanID := strings.TrimSpace(parseReport.SpanID); spanID != "" {
+		parseLines = append(parseLines, "span_id: "+spanID)
+	}
 	if len(parseReport.AppFrames) > 0 || len(parseReport.FrameworkFrames) > 0 || len(parseReport.PlatformFrames) > 0 {
 		parseLines = append(parseLines, "stack:")
 		if len(parseReport.AppFrames) > 0 {

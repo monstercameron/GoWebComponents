@@ -108,6 +108,20 @@ func (parseQ Query[T]) Get() CachedResourceState[T] {
 	return parseQ.resource.Get()
 }
 
+// Select projects the query's current value through fn when ready, returning the
+// projected value and true or the zero value and false if not ready or fn is nil.
+func (q Query[T]) Select[U any](fn func(T) U) (U, bool) {
+	var zero U
+	if fn == nil {
+		return zero, false
+	}
+	state := q.Get()
+	if !state.Ready {
+		return zero, false
+	}
+	return fn(state.Value), true
+}
+
 // Reload starts a new query load.
 func (parseQ Query[T]) Reload() {
 	parseQ.resource.Reload()

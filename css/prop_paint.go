@@ -257,10 +257,10 @@ var BgClip = bgClipProp{
 	BorderBox:  decl("background-clip", "border-box"),
 	PaddingBox: decl("background-clip", "padding-box"),
 	ContentBox: decl("background-clip", "content-box"),
-	Text: Rule{decls: []declaration{
-		{"-webkit-background-clip", "text"},
-		{"background-clip", "text"},
-	}},
+	Text: buildDeclsRule(
+		declaration{"-webkit-background-clip", "text"},
+		declaration{"background-clip", "text"},
+	),
 }
 
 // BgOrigin positions the image relative to a box edge.
@@ -301,10 +301,10 @@ func MaskImage(images ...Image) Rule {
 	if len(parts) > 0 {
 		value = strings.Join(parts, ",")
 	}
-	return Rule{decls: []declaration{
-		{"-webkit-mask-image", value},
-		{"mask-image", value},
-	}}
+	return buildDeclsRule(
+		declaration{"-webkit-mask-image", value},
+		declaration{"mask-image", value},
+	)
 }
 
 // MaskSize / MaskRepeat mirror BgSize / BgRepeat for the mask layer.
@@ -320,10 +320,10 @@ func MaskSize(sizes ...BgSizeValue) Rule {
 	if len(parts) > 0 {
 		value = strings.Join(parts, ",")
 	}
-	return Rule{decls: []declaration{
-		{"-webkit-mask-size", value},
-		{"mask-size", value},
-	}}
+	return buildDeclsRule(
+		declaration{"-webkit-mask-size", value},
+		declaration{"mask-size", value},
+	)
 }
 
 type maskRepeatProp struct {
@@ -333,11 +333,11 @@ type maskRepeatProp struct {
 	RepeatY  Rule
 }
 
-func maskRepeatRule(parseValue string) Rule {
-	return Rule{decls: []declaration{
-		{"-webkit-mask-repeat", parseValue},
-		{"mask-repeat", parseValue},
-	}}
+func maskRepeatRule(value string) Rule {
+	return buildDeclsRule(
+		declaration{"-webkit-mask-repeat", value},
+		declaration{"mask-repeat", value},
+	)
 }
 
 // MaskRepeat is the typed namespace for mask-repeat.

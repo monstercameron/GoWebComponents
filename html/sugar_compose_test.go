@@ -40,13 +40,13 @@ func setFieldNonZero(parseField reflect.Value) {
 	case reflect.Struct:
 		// ui.Handler has an unexported field, so it can only be built via its
 		// public constructor.
-		if parseField.Type() == reflect.TypeOf(ui.Handler{}) {
+		if parseField.Type() == reflect.TypeFor[ui.Handler]() {
 			parseField.Set(reflect.ValueOf(ui.WrapHandler("x")))
 			return
 		}
-		for parseI := 0; parseI < parseField.NumField(); parseI++ {
-			if parseField.Field(parseI).CanSet() {
-				setFieldNonZero(parseField.Field(parseI))
+		for _, field := range parseField.Fields() {
+			if field.CanSet() {
+				setFieldNonZero(field)
 			}
 		}
 	case reflect.Interface:
@@ -62,9 +62,9 @@ func setFieldNonZero(parseField reflect.Value) {
 func TestMergePropsCoversEveryField(parseT *testing.T) {
 	var parseOverride Props
 	parseOV := reflect.ValueOf(&parseOverride).Elem()
-	for parseI := 0; parseI < parseOV.NumField(); parseI++ {
-		if parseOV.Field(parseI).CanSet() {
-			setFieldNonZero(parseOV.Field(parseI))
+	for _, field := range parseOV.Fields() {
+		if field.CanSet() {
+			setFieldNonZero(field)
 		}
 	}
 

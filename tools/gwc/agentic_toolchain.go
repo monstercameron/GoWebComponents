@@ -266,10 +266,16 @@ func (parseL launcher) runClean(parseArgs []string) error {
 		*parseArtifacts, *parseCache, *parseBin = true, true, true
 	}
 	parseSummary := cleanSummary{OK: true, Root: parseRootPath, DryRun: *parseDryRun, Targets: map[string]bool{"artifacts": *parseArtifacts, "cache": *parseCache, "bin": *parseBin}}
+	root, err := os.OpenRoot(parseRootPath)
+	if err != nil {
+		return fmt.Errorf("open clean root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
 	parseCandidates := buildCleanCandidates(parseRootPath, *parseArtifacts, *parseCache, *parseBin)
 	for _, parseCandidate := range parseCandidates {
 		parseRel := relativeSlashPath(parseRootPath, parseCandidate)
-		parseInfo, parseStatErr := os.Stat(parseCandidate)
+		relOS := filepath.FromSlash(parseRel)
+		parseInfo, parseStatErr := root.Stat(relOS)
 		if errors.Is(parseStatErr, os.ErrNotExist) {
 			continue
 		}
@@ -286,7 +292,7 @@ func (parseL launcher) runClean(parseArgs []string) error {
 		}
 		parseSummary.Removed = append(parseSummary.Removed, cleanPathRecord{Path: parseRel, Kind: parseKind, Operation: parseOperation})
 		if !*parseDryRun {
-			if parseErr := os.RemoveAll(parseCandidate); parseErr != nil {
+			if parseErr := root.RemoveAll(relOS); parseErr != nil {
 				return parseErr
 			}
 		}
@@ -605,9 +611,13 @@ func buildDocsSummary(parseRoot string, parseOut string) (docsSummary, error) {
 	if parseErr != nil {
 		return docsSummary{}, parseErr
 	}
-	parseOut = strings.TrimSpace(parseOut)
-	if parseOut != "" && !filepath.IsAbs(parseOut) {
-		parseOut = filepath.Join(parseRoot, parseOut)
+	rawOut := strings.TrimSpace(parseOut)
+	isRelativeOut := rawOut != "" && !filepath.IsAbs(rawOut)
+	relOut := ""
+	parseOut = rawOut
+	if isRelativeOut {
+		relOut = filepath.Clean(rawOut)
+		parseOut = filepath.Join(parseRoot, relOut)
 	}
 	parseByPackage := map[string][]docsSymbol{}
 	for _, parseSymbol := range parseManifest.Symbols {
@@ -630,11 +640,29 @@ func buildDocsSummary(parseRoot string, parseOut string) (docsSummary, error) {
 		return parseSummary.Packages[parseLeft].Package < parseSummary.Packages[parseRight].Package
 	})
 	if parseSummary.Out != "" {
-		if parseErr := os.MkdirAll(filepath.Dir(parseSummary.Out), 0o755); parseErr != nil {
-			return parseSummary, parseErr
-		}
-		if parseErr := os.WriteFile(parseSummary.Out, []byte(renderDocsMarkdown(parseSummary)), 0o644); parseErr != nil {
-			return parseSummary, parseErr
+		content := []byte(renderDocsMarkdown(parseSummary))
+		if isRelativeOut {
+			root, err := os.OpenRoot(parseRoot)
+			if err != nil {
+				return parseSummary, err
+			}
+			defer func() { _ = root.Close() }()
+			relDir := filepath.Dir(relOut)
+			if relDir != "." {
+				if err := root.MkdirAll(relDir, 0o755); err != nil {
+					return parseSummary, err
+				}
+			}
+			if err := root.WriteFile(relOut, content, 0o644); err != nil {
+				return parseSummary, err
+			}
+		} else {
+			if parseErr := os.MkdirAll(filepath.Dir(parseSummary.Out), 0o755); parseErr != nil {
+				return parseSummary, parseErr
+			}
+			if parseErr := os.WriteFile(parseSummary.Out, content, 0o644); parseErr != nil {
+				return parseSummary, parseErr
+			}
 		}
 	}
 	return parseSummary, nil

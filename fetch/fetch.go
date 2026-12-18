@@ -107,6 +107,15 @@ func (parseR Result) DecodeJSON(parseTarget any) error {
 	return nil
 }
 
+// JSON decodes a string-backed response body into a value of type T.
+func (r Result) JSON[T any]() (T, error) {
+	var value T
+	if err := r.DecodeJSON(&value); err != nil {
+		return value, err
+	}
+	return value, nil
+}
+
 // Resource exposes the current low-level fetch state and a refetch helper.
 type Resource struct {
 	get     func() State

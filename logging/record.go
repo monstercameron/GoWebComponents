@@ -124,48 +124,55 @@ func protectLogFieldKey(parseFieldKey string) string {
 
 // buildLogRecord creates one structured log record enriched with context-backed metadata.
 func buildLogRecord(parseCtx context.Context, parseLogLevel, parseLogScope, parseLogMessage string, parseLogFields map[string]any) map[string]any {
-	parseLevelDetails := buildLogLevelDetails(parseLogLevel)
-	parseContextDetails := resolveLogContextDetails(parseCtx)
-	parseAttributes := buildLogAttributes(parseLogFields)
+	return buildLogRecordWithOptions(parseCtx, parseLogLevel, parseLogScope, parseLogMessage, parseLogFields, time.Time{}, IsInlineSecretRedactionEnabled())
+}
 
-	parseRecord := map[string]any{
-		"attributes": parseAttributes,
-		"level":      parseLevelDetails.canonicalLevel,
-		// Redaction boundary: structured attributes (including walked struct
-		// fields) are scrubbed by buildLogAttributes, but the message is a
-		// free-text string with no field key to match the key-based redaction
-		// policy against, so it is emitted verbatim. Callers must keep PII in
-		// fields, not interpolated into the message. Content/pattern-based
-		// message scrubbing is a deferred policy decision (#88, cf. #50).
-		"message":         strings.TrimSpace(parseLogMessage),
-		"scope":           strings.TrimSpace(parseLogScope),
-		"severity_number": parseLevelDetails.severityNumber,
-		"severity_text":   parseLevelDetails.severityText,
-		"timestamp":       time.Now().UTC().Format(time.RFC3339Nano),
+// buildLogRecordWithOptions creates one structured log record with explicit timestamp and inline-scrubbing control.
+func buildLogRecordWithOptions(ctx context.Context, logLevel, logScope, logMessage string, logFields map[string]any, recordTime time.Time, scrubInline bool) map[string]any {
+	levelDetails := buildLogLevelDetails(logLevel)
+	contextDetails := resolveLogContextDetails(ctx)
+	attributes := buildLogAttributesWithOptions(logFields, scrubInline)
+
+	message := strings.TrimSpace(logMessage)
+	if scrubInline {
+		message = scrubInlineSecrets(message)
 	}
-	if parseContextDetails.correlationID != "" {
-		parseRecord["correlation_id"] = parseContextDetails.correlationID
+	if recordTime.IsZero() {
+		recordTime = time.Now()
 	}
-	if parseTraceID := strings.TrimSpace(parseContextDetails.traceContext.TraceID); parseTraceID != "" {
-		parseRecord["trace_id"] = parseTraceID
+
+	record := map[string]any{
+		"attributes":      attributes,
+		"level":           levelDetails.canonicalLevel,
+		"message":         message,
+		"scope":           strings.TrimSpace(logScope),
+		"severity_number": levelDetails.severityNumber,
+		"severity_text":   levelDetails.severityText,
+		"timestamp":       recordTime.UTC().Format(time.RFC3339Nano),
 	}
-	if parseSpanID := strings.TrimSpace(parseContextDetails.traceContext.SpanID); parseSpanID != "" {
-		parseRecord["span_id"] = parseSpanID
+	if contextDetails.correlationID != "" {
+		record["correlation_id"] = contextDetails.correlationID
 	}
-	if parseTraceparent := parseContextDetails.traceContext.Traceparent(); parseTraceparent != "" {
-		parseRecord["traceparent"] = parseTraceparent
+	if traceID := strings.TrimSpace(contextDetails.traceContext.TraceID); traceID != "" {
+		record["trace_id"] = traceID
 	}
-	if parseTracestate := strings.TrimSpace(parseContextDetails.traceContext.TraceState); parseTracestate != "" {
-		parseRecord["tracestate"] = parseTracestate
+	if spanID := strings.TrimSpace(contextDetails.traceContext.SpanID); spanID != "" {
+		record["span_id"] = spanID
 	}
-	for parseFieldKey, parseFieldValue := range parseAttributes {
-		parseStoredKey := protectLogFieldKey(parseFieldKey)
-		if parseStoredKey == "" {
+	if traceparent := contextDetails.traceContext.Traceparent(); traceparent != "" {
+		record["traceparent"] = traceparent
+	}
+	if tracestate := strings.TrimSpace(contextDetails.traceContext.TraceState); tracestate != "" {
+		record["tracestate"] = tracestate
+	}
+	for fieldKey, fieldValue := range attributes {
+		storedKey := protectLogFieldKey(fieldKey)
+		if storedKey == "" {
 			continue
 		}
-		parseRecord[parseStoredKey] = parseFieldValue
+		record[storedKey] = fieldValue
 	}
-	return parseRecord
+	return record
 }
 
 // buildLogLevelDetails normalizes one free-form log level into record metadata.
@@ -238,20 +245,29 @@ func buildMergedTraceContext(parseTraceContext TraceContext, parseFallback Trace
 
 // buildLogAttributes normalizes user-supplied logging fields into one JSON-safe attribute map.
 func buildLogAttributes(parseLogFields map[string]any) map[string]any {
-	parseAttributes := make(map[string]any, len(parseLogFields))
-	for parseFieldKey, parseFieldValue := range parseLogFields {
-		parseStoredKey := strings.TrimSpace(parseFieldKey)
-		if parseStoredKey == "" {
+	return buildLogAttributesWithOptions(parseLogFields, IsInlineSecretRedactionEnabled())
+}
+
+// buildLogAttributesWithOptions normalizes and redacts logging fields with optional inline secret scrubbing.
+func buildLogAttributesWithOptions(logFields map[string]any, scrubInline bool) map[string]any {
+	attributes := make(map[string]any, len(logFields))
+	for fieldKey, fieldValue := range logFields {
+		storedKey := strings.TrimSpace(fieldKey)
+		if storedKey == "" {
 			continue
 		}
-		parseNormalized := normalizeLogValue(parseFieldValue)
-		parseRedacted, parseKeep := RedactTelemetryField("log.attributes."+parseStoredKey, parseStoredKey, parseNormalized)
-		if !parseKeep {
+		normalized := normalizeLogValue(fieldValue)
+		redacted, keep := RedactTelemetryField("log.attributes."+storedKey, storedKey, normalized)
+		if !keep {
 			continue
 		}
-		parseAttributes[parseStoredKey] = RedactTelemetryValue("log.attributes."+parseStoredKey, parseRedacted)
+		resolved := RedactTelemetryValue("log.attributes."+storedKey, redacted)
+		if scrubInline {
+			resolved = scrubInlineValue(resolved)
+		}
+		attributes[storedKey] = resolved
 	}
-	return parseAttributes
+	return attributes
 }
 
 // buildSlogValue resolves one slog value into one JSON-safe logging value.

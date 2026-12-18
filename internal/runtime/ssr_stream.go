@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"runtime/debug"
 	"strings"
 
 	"github.com/monstercameron/GoWebComponents/v8/internal/errcode"
@@ -41,10 +42,11 @@ type SSRStreamOptions struct {
 }
 
 type ssrStreamPendingBoundary struct {
-	id            string
-	content       *Element
-	suspension    *Suspension
-	contextValues map[int64]any
+	id             string
+	content        *Element
+	suspension     *Suspension
+	contextValues  map[int64]any
+	componentStack []string
 }
 
 type ssrStreamState struct {
@@ -55,7 +57,8 @@ type ssrStreamState struct {
 	// subtree currently being rendered, so a streamed component's GoUseContextValue
 	// resolves to the nearest provider. It is derived at each ContextProvider
 	// boundary and restored when that boundary's children finish.
-	contextValues map[int64]any
+	contextValues  map[int64]any
+	componentStack []string
 }
 
 // RenderToStream writes an SSR shell immediately and then flushes async
@@ -68,9 +71,18 @@ func RenderToStream(parseCtx context.Context, parseWriter io.Writer, parseElemen
 		parseCtx = context.Background()
 	}
 
+	var parseState *ssrStreamState
 	defer func() {
 		if parseRecovered := recover(); parseRecovered != nil {
-			if parseOriginal, parseSuppressed := finalizeUnhandledPanicContext("runtime", PanicPhaseSSR, "RenderToStream", "", nil, parseRecovered); parseSuppressed {
+			parsePath := "RenderToStream"
+			parseSubject := "RenderToStream"
+			var parseStack []string
+			if parseState != nil && len(parseState.componentStack) > 0 {
+				parseStack = append([]string(nil), parseState.componentStack...)
+				parsePath = strings.Join(parseStack, " > ")
+				parseSubject = parseStack[len(parseStack)-1]
+			}
+			if parseOriginal, parseSuppressed := finalizeUnhandledPanicContext("runtime", PanicPhaseSSR, parseSubject, parsePath, parseStack, parseRecovered); parseSuppressed {
 				parseErr = recoveredAsError(parseOriginal)
 			}
 		}
@@ -80,7 +92,7 @@ func RenderToStream(parseCtx context.Context, parseWriter io.Writer, parseElemen
 	// pending boundary copies these context values, so a boundary that resolves
 	// later — on its own goroutine — writes into the SAME request's registry and
 	// never into a neighbouring request's. See ssr_atom_scope.go.
-	parseState := &ssrStreamState{
+	parseState = &ssrStreamState{
 		options:       parseOptions,
 		contextValues: newTopLevelSSRContext(parseOptions.InitialAtoms),
 	}
@@ -156,10 +168,24 @@ func flushSSRStream(parseWriter io.Writer, parseOptions SSRStreamOptions) {
 func safeRenderSSRStreamBoundaryChunk(parseCtx context.Context, parseBoundary ssrStreamPendingBoundary, parseOptions SSRStreamOptions) (parseChunk SSRStreamChunk) {
 	defer func() {
 		if parseRecovered := recover(); parseRecovered != nil {
+			parseStack := append([]string(nil), parseBoundary.componentStack...)
+			parsePath := strings.Join(parseStack, " > ")
+			parseSubject := "boundary " + parseBoundary.id
+			if len(parseStack) > 0 {
+				parseSubject = parseStack[len(parseStack)-1]
+			}
+			parseRedactedSummary := ""
+			if parseOriginal, isReported := unwrapReportedPanic(parseRecovered); isReported {
+				parseRedactedSummary = scrubPanicSecrets(panicSummary(parseOriginal))
+			} else {
+				parseReport := buildUnhandledPanicReport("runtime", PanicPhaseSSR, parseSubject, parsePath, parseStack, parseRecovered)
+				emitWrappedPanicReport(parseReport)
+				parseRedactedSummary = parseReport.Summary
+			}
 			parseChunk = SSRStreamChunk{
 				Kind:       SSRStreamChunkBoundary,
 				BoundaryID: parseBoundary.id,
-				Err:        errcode.New(errcode.RuntimeSSRStreamFailed, fmt.Sprintf("ssr stream: boundary %s panicked during resolution: %v", parseBoundary.id, parseRecovered)),
+				Err:        errcode.New(errcode.RuntimeSSRStreamFailed, fmt.Sprintf("ssr stream: boundary %s panicked during resolution: %s", parseBoundary.id, parseRedactedSummary)),
 			}
 		}
 	}()
@@ -251,20 +277,57 @@ func renderElementToStreamShell(parseBuilder *strings.Builder, parseElement *Ele
 		return renderElementToStreamShell(parseBuilder, render(), parseState)
 	}
 	if _, parseOk6 := parseElement.Type.(*ErrorBoundaryType); parseOk6 {
-		return renderErrorBoundaryToStreamShell(parseBuilder, parseElement, parseState)
+		parsePrevStackLen := len(parseState.componentStack)
+		parseState.componentStack = append(parseState.componentStack, "ErrorBoundary")
+		parseErr := renderErrorBoundaryToStreamShell(parseBuilder, parseElement, parseState)
+		parseState.componentStack = parseState.componentStack[:parsePrevStackLen]
+		return parseErr
 	}
 	if _, parseOk7 := parseElement.Type.(*AsyncBoundaryElementType); parseOk7 {
-		return renderAsyncBoundaryToStreamShell(parseBuilder, parseElement, parseState)
+		parsePrevStackLen := len(parseState.componentStack)
+		parseState.componentStack = append(parseState.componentStack, "AsyncBoundary")
+		parseErr := renderAsyncBoundaryToStreamShell(parseBuilder, parseElement, parseState)
+		parseState.componentStack = parseState.componentStack[:parsePrevStackLen]
+		return parseErr
 	}
 
+	parsePrevStackLen := len(parseState.componentStack)
+	if parseCompName := describeSSRComponentName(parseElement.Type); parseCompName != "" {
+		parseState.componentStack = append(parseState.componentStack, parseCompName)
+	}
 	parseResolved, parseErr := resolveComponentElement(parseElement, parseState.contextValues)
 	if parseErr != nil {
+		parseState.componentStack = parseState.componentStack[:parsePrevStackLen]
 		return parseErr
 	}
 	if parseResolved == nil {
+		parseState.componentStack = parseState.componentStack[:parsePrevStackLen]
 		return nil
 	}
-	return renderElementToStreamShell(parseBuilder, parseResolved, parseState)
+	parseErr = renderElementToStreamShell(parseBuilder, parseResolved, parseState)
+	parseState.componentStack = parseState.componentStack[:parsePrevStackLen]
+	return parseErr
+}
+
+// describeSSRComponentName returns a display label for a component element type
+// used in streaming SSR breadcrumb stacks.
+func describeSSRComponentName(parseType any) string {
+	switch parseTyped := parseType.(type) {
+	case *ComponentType:
+		if parseTyped == nil {
+			return ""
+		}
+		if strings.TrimSpace(parseTyped.Name) != "" {
+			return parseTyped.Name
+		}
+		if strings.TrimSpace(parseTyped.QualifiedName) != "" {
+			return parseTyped.QualifiedName
+		}
+		return "Component"
+	default:
+		parsePrettyName, _ := describeCallableIdentity(parseType)
+		return strings.TrimSpace(parsePrettyName)
+	}
 }
 
 func renderErrorBoundaryToStreamShell(parseBuilder *strings.Builder, parseElement *Element, parseState *ssrStreamState) (parseErr error) {
@@ -280,6 +343,7 @@ func renderErrorBoundaryToStreamShell(parseBuilder *strings.Builder, parseElemen
 	var parseChildBuilder strings.Builder
 	parsePendingLen := len(parseState.pending)
 	parseNextBoundaryID := parseState.nextBoundaryID
+	parsePrevStackLen := len(parseState.componentStack)
 	defer func() {
 		parseRecovered := recover()
 		if parseRecovered == nil {
@@ -294,21 +358,42 @@ func renderErrorBoundaryToStreamShell(parseBuilder *strings.Builder, parseElemen
 			panic(parseRecovered)
 		}
 
+		parsePanicStack := append([]string(nil), parseState.componentStack...)
+		parseState.componentStack = parseState.componentStack[:parsePrevStackLen]
+
 		parseBoundaryErr := normalizeBoundaryError(parseRecovered)
 		if parseOnError, _ := parseElement.Props["onError"].(func(error)); parseOnError != nil {
 			func() {
-				defer func() { _ = recover() }()
+				defer func() {
+					if parseOnErrorRecovered := recover(); parseOnErrorRecovered != nil {
+						ReportDiagnosticWithContext(
+							"runtime",
+							DiagnosticWarning,
+							scrubPanicSecrets(fmt.Sprintf("error boundary onError callback panicked: %v\n%s", parseOnErrorRecovered, string(debug.Stack()))),
+							strings.Join(parsePanicStack, " > "),
+							parsePanicStack,
+						)
+					}
+				}()
 				parseOnError(parseBoundaryErr)
 			}()
 		}
 
 		if parseFallbackFn, _ := parseElement.Props["errorFallback"].(func(error, func()) *Element); parseFallbackFn != nil {
+			var parseFallbackBuilder strings.Builder
 			parseFallback := parseFallbackFn(parseBoundaryErr, func() {})
-			parseErr = renderElementToStreamShell(parseBuilder, parseFallback, parseState)
+			parseErr = renderElementToStreamShell(&parseFallbackBuilder, parseFallback, parseState)
+			if parseErr == nil {
+				parseBuilder.WriteString(parseFallbackBuilder.String())
+			}
 			return
 		}
 		if parseFallback2, _ := parseElement.Props["fallback"].(*Element); parseFallback2 != nil {
-			parseErr = renderElementToStreamShell(parseBuilder, parseFallback2, parseState)
+			var parseFallbackBuilder strings.Builder
+			parseErr = renderElementToStreamShell(&parseFallbackBuilder, parseFallback2, parseState)
+			if parseErr == nil {
+				parseBuilder.WriteString(parseFallbackBuilder.String())
+			}
 			return
 		}
 		parseErr = nil
@@ -335,8 +420,10 @@ func renderAsyncBoundaryToStreamShell(parseBuilder *strings.Builder, parseElemen
 
 	var parseContentBuilder strings.Builder
 	var parseSuspension *Suspension
+	var parseSuspendedStack []string
 	parsePendingLen := len(parseState.pending)
 	parseNextBoundaryID := parseState.nextBoundaryID
+	parsePrevStackLen := len(parseState.componentStack)
 	parseRollbackPending := func() {
 		parseState.pending = parseState.pending[:parsePendingLen]
 		parseState.nextBoundaryID = parseNextBoundaryID
@@ -346,6 +433,8 @@ func renderAsyncBoundaryToStreamShell(parseBuilder *strings.Builder, parseElemen
 			if parseRecovered := recover(); parseRecovered != nil {
 				if parseRecoveredSuspension, parseOk := AsSuspension(parseRecovered); parseOk {
 					parseSuspension = parseRecoveredSuspension
+					parseSuspendedStack = append([]string(nil), parseState.componentStack...)
+					parseState.componentStack = parseState.componentStack[:parsePrevStackLen]
 					parseErr = nil
 					return
 				}
@@ -367,10 +456,11 @@ func renderAsyncBoundaryToStreamShell(parseBuilder *strings.Builder, parseElemen
 	parseRollbackPending()
 	parseBoundaryID := parseState.nextSSRStreamBoundaryID()
 	parseState.pending = append(parseState.pending, ssrStreamPendingBoundary{
-		id:            parseBoundaryID,
-		content:       parseContent,
-		suspension:    parseSuspension,
-		contextValues: parseState.contextValues,
+		id:             parseBoundaryID,
+		content:        parseContent,
+		suspension:     parseSuspension,
+		contextValues:  parseState.contextValues,
+		componentStack: parseSuspendedStack,
 	})
 	return renderAsyncBoundaryFallbackToStreamShell(parseBuilder, parseElement, parseState, nil, parseBoundaryID)
 }

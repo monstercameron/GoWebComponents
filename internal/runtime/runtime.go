@@ -61,6 +61,11 @@ type Runtime struct {
 	// converges in renderFunctionComponent instead of scheduling a commit. Unlike
 	// the ambient currentFiber, this is never set by unit tests or the SSR path.
 	activeRenderFiber *Fiber
+	// activeCommitFiber and activeCommitPhase track the fiber and panic phase
+	// currently executing during DOM commit, effect setup, or cleanup teardown so
+	// unhandled work-loop panics report exact commit context rather than nil.
+	activeCommitFiber *Fiber
+	activeCommitPhase PanicPhase
 	// renderPassActive marks a running work loop pass; while set,
 	// renderPassOwnerID lazily captures the pass goroutine id once (a full
 	// runtime.Stack traceback) so per-fiber SetCurrentFiber calls skip it.
@@ -147,6 +152,12 @@ type Runtime struct {
 	// findPendingRecoveryBoundary.
 	effectErroredBoundaries []*Fiber
 	isEffectErroredAged     bool
+	// pendingCleanBoundaries tracks recovering error boundaries whose children
+	// rendered without error so clean commits can reset boundaryRecoveryCount.
+	pendingCleanBoundaries []*Fiber
+	// asyncBoundaryStops maps suspended async-boundary fiber pairs to their
+	// active watcher stop channel even if clonePreservedCold drops cold state.
+	asyncBoundaryStops map[*Fiber]chan struct{}
 	// fiberSlab batches mount-path fiber allocation; see acquireMountFiber.
 	fiberSlab          []Fiber
 	fiberSlabNext      int
@@ -160,6 +171,14 @@ type Runtime struct {
 	componentPropsSlabNext int
 	hostAttrSlab           []HostAttr
 	hostAttrSlabNext       int
+	childrenSlab           []any
+	childrenSlabNext       int
+	hooksSlab              []Hooks
+	hooksSlabNext          int
+	// mountHTMLBuf and mountRunScratch are reused across serialized subtree
+	// commits to avoid per-commit strings.Builder copies and slice allocations.
+	mountHTMLBuf    []byte
+	mountRunScratch []*Fiber
 
 	pendingEffectOverflow bool
 	// pendingEffectOverflowCount counts lifetime overflows for the P4.2 budget
@@ -407,9 +426,27 @@ func configHidesRawPanicOutput(parseConfig Config) bool {
 	return !parseConfig.ShowRawPanicOutput
 }
 
+// applyConfigUnhandledPanicLogging overrides global panic logging options only
+// when the incoming Config explicitly configures them.
+func applyConfigUnhandledPanicLogging(parseConfig Config) {
+	if !parseConfig.ShowRawPanicOutput && !parseConfig.HideRawPanicOutput && parseConfig.OnUnhandledPanicReport == nil {
+		return
+	}
+	parseCurrent := CurrentUnhandledPanicLoggingOptions()
+	if parseConfig.ShowRawPanicOutput {
+		parseCurrent.HideRawPanicOutput = false
+	} else if parseConfig.HideRawPanicOutput {
+		parseCurrent.HideRawPanicOutput = true
+	}
+	if parseConfig.OnUnhandledPanicReport != nil {
+		parseCurrent.OnReport = parseConfig.OnUnhandledPanicReport
+	}
+	ConfigureUnhandledPanicLogging(parseCurrent)
+}
+
 // NewRuntime creates a new runtime instance.
 func NewRuntime(parseConfig Config) *Runtime {
-	ConfigureUnhandledPanicLogging(PanicLoggingOptions{HideRawPanicOutput: configHidesRawPanicOutput(parseConfig), OnReport: parseConfig.OnUnhandledPanicReport})
+	applyConfigUnhandledPanicLogging(parseConfig)
 	parseRuntime := &Runtime{}
 	applyRuntimeConfig(parseRuntime, parseConfig)
 	return parseRuntime

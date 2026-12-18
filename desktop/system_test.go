@@ -68,7 +68,7 @@ func (parseFake *parseSystemFake) RevealPath(context.Context, FileManagerRevealR
 
 // TestSystemHostValidationPreventsEffects verifies denial, invalid URLs, and cancelled calls stop before backend work.
 func TestSystemHostValidationPreventsEffects(parseTest *testing.T) {
-	parseFake := &parseSystemFake{parseNativeFake: parseNativeFake{parseFeatures: []Feature{SystemEnvironment, ExternalURLs, Autostart, FileManager}}}
+	parseFake := &parseSystemFake{parseFeatures: []Feature{SystemEnvironment, ExternalURLs, Autostart, FileManager}}
 	parsePolicy, _ := ParseFeaturePolicy("system-environment")
 	parseHost := NewNativeHost(parseFake, parsePolicy)
 	if parseErr := parseHost.OpenExternalURL(context.Background(), ExternalURLOpenRequest{URL: "https://example.com"}); !interop.IsCode(parseErr, interop.CodeUnavailable) {
@@ -104,7 +104,7 @@ func TestFileManagerHostUsesExistingFixture(parseTest *testing.T) {
 	if runtime.GOOS != "windows" {
 		parseTest.Skip("NativeHost file-manager validation requires a Windows absolute path")
 	}
-	parseFake := &parseSystemFake{parseNativeFake: parseNativeFake{parseFeatures: []Feature{FileManager}}}
+	parseFake := &parseSystemFake{parseFeatures: []Feature{FileManager}}
 	parsePolicy, _ := ParseFeaturePolicy("all")
 	parsePath := parseTest.TempDir()
 	if parseErr := NewNativeHost(parseFake, parsePolicy).RevealPath(context.Background(), FileManagerRevealRequest{Path: parsePath}); parseErr != nil {
@@ -118,7 +118,7 @@ func TestFileManagerHostUsesExistingFixture(parseTest *testing.T) {
 // TestFileManagerClientWindowsLexicalPath verifies Windows paths behave identically under native and js/wasm runtimes.
 func TestFileManagerClientWindowsLexicalPath(parseTest *testing.T) {
 	parseData, _ := json.Marshal(NativeReply{Version: NativeContractVersion, Data: json.RawMessage(`{}`)})
-	parseTransport := &parseFileManagerTransport{parseNativeTransport: parseNativeTransport{parseMethods: []string{FileManagerRevealMethod}, parseReplies: map[string]Reply{FileManagerRevealMethod: {Done: true, Data: parseData}}}}
+	parseTransport := &parseFileManagerTransport{parseMethods: []string{FileManagerRevealMethod}, parseReplies: map[string]Reply{FileManagerRevealMethod: {Done: true, Data: parseData}}}
 	parseClient := NewClient(parseTransport)
 	if parseErr := parseClient.RevealPath(context.Background(), `C:\trusted\fixture.txt`, true); parseErr != nil {
 		parseTest.Fatalf("valid Windows drive path failed before transport: %v", parseErr)
@@ -138,7 +138,7 @@ func TestFileManagerClientWindowsLexicalPath(parseTest *testing.T) {
 
 // TestSystemHostExecuteWire verifies method dispatch and typed wire encoding without real system changes.
 func TestSystemHostExecuteWire(parseTest *testing.T) {
-	parseFake := &parseSystemFake{parseNativeFake: parseNativeFake{parseFeatures: []Feature{SystemEnvironment, ExternalURLs, Autostart}}}
+	parseFake := &parseSystemFake{parseFeatures: []Feature{SystemEnvironment, ExternalURLs, Autostart}}
 	parsePolicy, _ := ParseFeaturePolicy("all")
 	parseHost := NewNativeHost(parseFake, parsePolicy)
 	parseReply := parseHost.Execute(context.Background(), NativeRequest{Version: NativeContractVersion, Method: SystemEnvironmentMethod, Args: json.RawMessage(`{}`)})

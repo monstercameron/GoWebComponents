@@ -65,42 +65,62 @@ type serverSpan struct {
 // statusWriter records the status code written to the client.
 type statusWriter struct {
 	http.ResponseWriter
-	status int
+	status      int
+	wroteHeader bool
 }
 
-// WriteHeader records parseStatus and forwards it.
-func (parseW *statusWriter) WriteHeader(parseStatus int) {
-	if parseW.status == 0 {
-		parseW.status = parseStatus
+// WriteHeader records status and forwards it at most once.
+func (w *statusWriter) WriteHeader(status int) {
+	if w.wroteHeader {
+		return
 	}
-	parseW.ResponseWriter.WriteHeader(parseStatus)
+	w.wroteHeader = true
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
 }
 
 // Write records an implicit 200 and forwards the bytes.
-func (parseW *statusWriter) Write(parseData []byte) (int, error) {
-	if parseW.status == 0 {
-		parseW.status = http.StatusOK
+func (w *statusWriter) Write(data []byte) (int, error) {
+	if !w.wroteHeader {
+		w.wroteHeader = true
+		w.status = http.StatusOK
 	}
-	return parseW.ResponseWriter.Write(parseData)
+	return w.ResponseWriter.Write(data)
+}
+
+// Unwrap returns the underlying ResponseWriter for http.ResponseController.
+func (w *statusWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
 }
 
 // beginServerSpan starts a span through the installed hook and swaps the writer
-// and request for traced versions. It returns nil when no hook is installed.
-func beginServerSpan(parseW *http.ResponseWriter, parseR **http.Request, parseName string) *serverSpan {
+// and request for traced versions. When no hook is installed (or it declines to
+// start a span), it still extracts incoming trace context when a propagator is
+// installed.
+func beginServerSpan(w *http.ResponseWriter, r **http.Request, name string) *serverSpan {
 	traceHookMu.RLock()
-	parseHook := serverSpanHook
+	hook := serverSpanHook
+	propagator := tracePropagator
 	traceHookMu.RUnlock()
-	if parseHook == nil {
+	if hook == nil {
+		if propagator != nil {
+			ctx := propagator.Extract((*r).Context(), (*r).Header)
+			*r = (*r).WithContext(ctx)
+		}
 		return nil
 	}
-	parseCtx, parseFinish := parseHook((*parseR).Context(), parseName, (*parseR).Header)
-	if parseFinish == nil {
+	ctx, finish := hook((*r).Context(), name, (*r).Header)
+	if finish == nil {
+		if propagator != nil {
+			ctx = propagator.Extract((*r).Context(), (*r).Header)
+			*r = (*r).WithContext(ctx)
+		}
 		return nil
 	}
-	parseWriter := &statusWriter{ResponseWriter: *parseW}
-	*parseW = parseWriter
-	*parseR = (*parseR).WithContext(parseCtx)
-	return &serverSpan{writer: parseWriter, finish: parseFinish}
+	writer := &statusWriter{ResponseWriter: *w}
+	*w = writer
+	*r = (*r).WithContext(ctx)
+	return &serverSpan{writer: writer, finish: finish}
 }
 
 // noteError remembers the error the function returned. It is nil-safe.

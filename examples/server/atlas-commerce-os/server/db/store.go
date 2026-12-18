@@ -105,6 +105,9 @@ func (parseS *Store) Catalog(parseCtx context.Context, parseQuery CatalogQuery) 
 		}
 		parseItems = append(parseItems, parseItem)
 	}
+	if err := parseRows.Err(); err != nil {
+		return CatalogPage{}, fmt.Errorf("iterate catalog rows: %w", err)
+	}
 	return CatalogPage{Items: parseItems, Page: parseQuery.Page, PageSize: parseQuery.PageSize, Total: parseTotal, Query: parseQuery}, nil
 }
 
@@ -130,6 +133,9 @@ func (parseS *Store) Warehouses(parseCtx context.Context) ([]Warehouse, error) {
 			return nil, fmt.Errorf("scan warehouse: %w", parseErr2)
 		}
 		parseItems = append(parseItems, parseItem)
+	}
+	if err := parseRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate warehouses: %w", err)
 	}
 	return parseItems, nil
 }
@@ -196,6 +202,9 @@ func (parseS *Store) InventoryList(parseCtx context.Context, parseQuery reposito
 		enrichInventoryRow(&parseItem)
 		parseItems = append(parseItems, parseItem)
 	}
+	if err := parseRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate inventory list: %w", err)
+	}
 	return parseItems, nil
 }
 
@@ -223,6 +232,9 @@ func (parseS *Store) InventoryRowsBySKU(parseCtx context.Context, parseSku strin
 		}
 		enrichInventoryRow(&parseItem)
 		parseItems = append(parseItems, parseItem)
+	}
+	if err := parseRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate inventory rows by sku: %w", err)
 	}
 	if len(parseItems) == 0 {
 		return nil, sql.ErrNoRows
@@ -362,6 +374,9 @@ func (parseS *Store) SavedViewsByOwner(parseCtx context.Context, parseOwnerID st
 			parseItem.WarehouseID = parseWarehouseID.String
 		}
 		parseItems = append(parseItems, parseItem)
+	}
+	if err := parseRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate saved views: %w", err)
 	}
 	return parseItems, nil
 }

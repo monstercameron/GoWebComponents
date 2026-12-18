@@ -215,8 +215,19 @@ func bindElementEvent(parseValue js.Value, parseEventType string, parseHandler f
 	if parseHandler == nil {
 		return nil
 	}
+	parsePath, parseComponentStack := runtime.CurrentDiagnosticComponentContext()
+	parseSubject := "element " + parseEventType + " callback"
+	if len(parseComponentStack) > 0 {
+		parseSubject = parseComponentStack[len(parseComponentStack)-1] + " (" + parseSubject + ")"
+	}
 	parseListener := js.FuncOf(func(parseThis js.Value, parseArgs []js.Value) any {
-		defer runtime.RecoverContainedPanic("ui", "element "+parseEventType+" callback")
+		runtime.BeginGlobalDiscreteWork()
+		defer runtime.EndGlobalDiscreteWork()
+		defer func() {
+			if parseRecovered := recover(); parseRecovered != nil {
+				runtime.ContainPanicWithContext("ui", runtime.PanicPhaseAsync, parseSubject, parsePath, parseComponentStack, parseRecovered)
+			}
+		}()
 		var parseEvent js.Value
 		if len(parseArgs) > 0 {
 			parseEvent = parseArgs[0]

@@ -11,6 +11,7 @@ import (
 
 	internaldiagnostics "github.com/monstercameron/GoWebComponents/v8/internal/diagnostics"
 	"github.com/monstercameron/GoWebComponents/v8/internal/errcode"
+	"github.com/monstercameron/GoWebComponents/v8/internal/telemetryredaction"
 )
 
 const frameworkModulePath = "github.com/monstercameron/GoWebComponents"
@@ -64,6 +65,9 @@ type PanicReport struct {
 	FrameworkFrames []string
 	PlatformFrames  []string
 	Artifact        WASMArtifactMetadata
+	CorrelationID   string
+	TraceID         string
+	SpanID          string
 	Formatted       string
 }
 
@@ -194,6 +198,41 @@ func mergePanicReportFields(parsePrimary map[string]string, parseExtra map[strin
 	return parseMerged
 }
 
+// IsReportedPanic reports whether a recovered panic value was already
+// reported and wrapped by an inner framework boundary.
+func IsReportedPanic(parseRecovered any) bool {
+	_, parseOk := unwrapReportedPanic(parseRecovered)
+	return parseOk
+}
+
+// CurrentDiagnosticComponentContext returns the active render or commit fiber's
+// diagnostic path and component stack when available.
+func CurrentDiagnosticComponentContext() (string, []string) {
+	parseFiber := GetCurrentFiber()
+	if parseFiber == nil {
+		if parseRt := ResolveRuntime(); parseRt != nil {
+			parseFiber = parseRt.activeCommitFiber
+		}
+	}
+	if parseFiber == nil {
+		return "", nil
+	}
+	return diagnosticPathForFiber(parseFiber), diagnosticComponentStack(parseFiber)
+}
+
+// ContainPanicWithContext reports a recovered panic with explicit path and
+// component breadcrumbs through the structured panic pipeline without rethrowing.
+func ContainPanicWithContext(parseSource string, parsePhase PanicPhase, parseSubject string, parsePath string, parseComponentStack []string, parseRecovered any) {
+	if parseRecovered == nil {
+		return
+	}
+	defer func() { _ = recover() }()
+	if _, isParseReported := unwrapReportedPanic(parseRecovered); isParseReported {
+		return
+	}
+	emitWrappedPanicReport(buildUnhandledPanicReport(parseSource, parsePhase, parseSubject, parsePath, parseComponentStack, parseRecovered))
+}
+
 // unwrapReportedPanic is a core package helper.
 func unwrapReportedPanic(parseRecovered any) (any, bool) {
 	parseCurrent := parseRecovered
@@ -247,6 +286,9 @@ func redactPanicReport(parseReport PanicReport) PanicReport {
 	parseRedacted.Path = redactPanicStringField("panic.path", "path", parseRedacted.Path)
 	parseRedacted.Summary = redactPanicStringField("panic.summary", "summary", parseRedacted.Summary)
 	parseRedacted.TopFrame = redactPanicStringField("panic.top_frame", "top_frame", parseRedacted.TopFrame)
+	parseRedacted.CorrelationID = redactPanicStringField("panic.correlation_id", "correlation_id", parseRedacted.CorrelationID)
+	parseRedacted.TraceID = redactPanicStringField("panic.trace_id", "trace_id", parseRedacted.TraceID)
+	parseRedacted.SpanID = redactPanicStringField("panic.span_id", "span_id", parseRedacted.SpanID)
 	parseRedacted.Formatted = redactPanicStringField("panic.formatted", "formatted", parseRedacted.Formatted)
 	parseRedacted.ComponentStack = redactPanicStringSlice("panic.component_stack", "component_stack", parseRedacted.ComponentStack)
 	parseRedacted.AppFrames = redactPanicStringSlice("panic.app_frames", "app_frames", parseRedacted.AppFrames)
@@ -269,7 +311,7 @@ func redactPanicStringField(parsePath string, parseField string, parseValue stri
 	if !parseKeep {
 		return ""
 	}
-	return fmt.Sprint(parseRedacted)
+	return scrubPanicSecrets(fmt.Sprint(parseRedacted))
 }
 
 func redactPanicStringSlice(parsePath string, parseField string, parseValues []string) []string {
@@ -277,36 +319,350 @@ func redactPanicStringSlice(parsePath string, parseField string, parseValues []s
 	if !parseKeep {
 		return nil
 	}
-	if parseStrings, parseOk := parseRedacted.([]string); parseOk {
-		return append([]string(nil), parseStrings...)
-	}
-	if parseAny, parseOk := parseRedacted.([]any); parseOk {
-		parseOut := make([]string, 0, len(parseAny))
-		for _, parseValue := range parseAny {
+	var parseOut []string
+	switch parseTyped := parseRedacted.(type) {
+	case []string:
+		parseOut = append([]string(nil), parseTyped...)
+	case []any:
+		parseOut = make([]string, 0, len(parseTyped))
+		for _, parseValue := range parseTyped {
 			parseOut = append(parseOut, fmt.Sprint(parseValue))
 		}
-		return parseOut
+	default:
+		parseOut = []string{fmt.Sprint(parseRedacted)}
 	}
-	return []string{fmt.Sprint(parseRedacted)}
+	for parseIndex, parseItem := range parseOut {
+		parseOut[parseIndex] = scrubPanicSecrets(parseItem)
+	}
+	return parseOut
 }
 
 func redactPanicField(parsePath string, parseField string, parseValue any) (any, bool) {
-	parsePolicy, parseMatched := currentPanicRedactionPolicy(parsePath, parseField)
-	if !parseMatched {
-		return parseValue, true
+	parseCurrent := parseValue
+	if parsePolicy, parseMatched := currentPanicRedactionPolicy(parsePath, parseField); parseMatched {
+		if parsePolicy.Redact == nil {
+			parseCurrent = telemetryredaction.RedactedValue
+		} else {
+			parseRedacted, parseErr := parsePolicy.Redact(PanicReportRedactionContext{
+				Path:  strings.TrimSpace(parsePath),
+				Field: strings.TrimSpace(parseField),
+				Value: parseCurrent,
+			})
+			if parseErr != nil {
+				return nil, false
+			}
+			parseCurrent = parseRedacted
+		}
 	}
-	if parsePolicy.Redact == nil {
-		return "[redacted]", true
-	}
-	parseRedacted, parseErr := parsePolicy.Redact(PanicReportRedactionContext{
-		Path:  strings.TrimSpace(parsePath),
-		Field: strings.TrimSpace(parseField),
-		Value: parseValue,
-	})
-	if parseErr != nil {
+	parseTelemetryValue, parseKeep := telemetryredaction.Field(parsePath, parseField, parseCurrent)
+	if !parseKeep {
 		return nil, false
 	}
-	return parseRedacted, true
+	parseCurrent = parseTelemetryValue
+	if parseText, parseOk := parseCurrent.(string); parseOk {
+		if parseRedactedJSON, parseOkJSON := telemetryredaction.Value(parsePath, parseText).(string); parseOkJSON {
+			parseText = parseRedactedJSON
+		}
+		parseCurrent = scrubPanicSecrets(parseText)
+	}
+	return parseCurrent, true
+}
+
+// scrubPanicSecrets redacts Bearer tokens, known API keys, secret key/value
+// pairs, and DSN credentials from panic text without linking regexp.
+func scrubPanicSecrets(parseText string) string {
+	if parseText == "" {
+		return ""
+	}
+	parseOut := scrubPanicDSNPasswords(parseText)
+	parseOut = scrubPanicBearerTokens(parseOut)
+	parseOut = scrubPanicAPIKeys(parseOut)
+	parseOut = scrubPanicKeyValueSecrets(parseOut)
+	return parseOut
+}
+
+func isPanicWordBoundaryByte(parseByte byte) bool {
+	return !((parseByte >= 'a' && parseByte <= 'z') ||
+		(parseByte >= 'A' && parseByte <= 'Z') ||
+		(parseByte >= '0' && parseByte <= '9') ||
+		parseByte == '_')
+}
+
+func isPanicSecretTokenByte(parseByte byte) bool {
+	if parseByte <= ' ' || parseByte >= 0x7f {
+		return false
+	}
+	switch parseByte {
+	case '"', '\'', '`', ',', ';', ')', ']', '}', '<', '>', '&':
+		return false
+	default:
+		return true
+	}
+}
+
+func scrubPanicDSNPasswords(parseText string) string {
+	if !strings.Contains(parseText, "://") {
+		return parseText
+	}
+	var parseBuilder strings.Builder
+	parseCursor := 0
+	for {
+		parseRel := strings.Index(parseText[parseCursor:], "://")
+		if parseRel < 0 {
+			break
+		}
+		parseAuthStart := parseCursor + parseRel + 3
+		parseScan := parseAuthStart
+		parseColon := -1
+		parseAt := -1
+		for parseScan < len(parseText) {
+			parseC := parseText[parseScan]
+			if parseC == '@' {
+				parseAt = parseScan
+				break
+			}
+			if parseC == ':' && parseColon < 0 {
+				parseColon = parseScan
+			}
+			if parseC <= ' ' || parseC == '/' || parseC == '?' || parseC == '#' || parseC == '<' || parseC == '>' || parseC == '"' || parseC == '\'' {
+				break
+			}
+			parseScan++
+		}
+		if parseColon > parseAuthStart && parseAt > parseColon {
+			parseBuilder.WriteString(parseText[parseCursor : parseColon+1])
+			parseBuilder.WriteString(telemetryredaction.RedactedValue)
+			parseBuilder.WriteByte('@')
+			parseCursor = parseAt + 1
+			continue
+		}
+		parseBuilder.WriteString(parseText[parseCursor:parseAuthStart])
+		parseCursor = parseAuthStart
+	}
+	if parseCursor == 0 {
+		return parseText
+	}
+	parseBuilder.WriteString(parseText[parseCursor:])
+	return parseBuilder.String()
+}
+
+func scrubPanicBearerTokens(parseText string) string {
+	parseLower := strings.ToLower(parseText)
+	if !strings.Contains(parseLower, "bearer ") {
+		return parseText
+	}
+	var parseBuilder strings.Builder
+	parseCursor := 0
+	for parseCursor < len(parseText) {
+		parseRel := strings.Index(parseLower[parseCursor:], "bearer ")
+		if parseRel < 0 {
+			break
+		}
+		parseStart := parseCursor + parseRel
+		if parseStart > 0 && !isPanicWordBoundaryByte(parseText[parseStart-1]) {
+			parseBuilder.WriteString(parseText[parseCursor : parseStart+7])
+			parseCursor = parseStart + 7
+			continue
+		}
+		parseTokenStart := parseStart + 7
+		for parseTokenStart < len(parseText) && (parseText[parseTokenStart] == ' ' || parseText[parseTokenStart] == '\t') {
+			parseTokenStart++
+		}
+		parseTokenEnd := parseTokenStart
+		for parseTokenEnd < len(parseText) && isPanicSecretTokenByte(parseText[parseTokenEnd]) {
+			parseTokenEnd++
+		}
+		if parseTokenEnd > parseTokenStart && !strings.HasPrefix(parseText[parseTokenStart:], telemetryredaction.RedactedValue) {
+			parseBuilder.WriteString(parseText[parseCursor:parseTokenStart])
+			parseBuilder.WriteString(telemetryredaction.RedactedValue)
+			parseCursor = parseTokenEnd
+			continue
+		}
+		parseBuilder.WriteString(parseText[parseCursor : parseStart+7])
+		parseCursor = parseStart + 7
+	}
+	if parseCursor == 0 {
+		return parseText
+	}
+	parseBuilder.WriteString(parseText[parseCursor:])
+	return parseBuilder.String()
+}
+
+var panicAPIKeyPrefixes = []struct {
+	prefix string
+	minLen int
+}{
+	{prefix: "github_pat_", minLen: 16},
+	{prefix: "pk_live_", minLen: 14},
+	{prefix: "pk_test_", minLen: 14},
+	{prefix: "rk_live_", minLen: 14},
+	{prefix: "rk_test_", minLen: 14},
+	{prefix: "sk-proj-", minLen: 14},
+	{prefix: "sk-ant-", minLen: 13},
+	{prefix: "sk_live_", minLen: 14},
+	{prefix: "sk_test_", minLen: 14},
+	{prefix: "sk-", minLen: 11},
+	{prefix: "sk_", minLen: 11},
+	{prefix: "ghp_", minLen: 12},
+	{prefix: "gho_", minLen: 12},
+	{prefix: "ghu_", minLen: 12},
+	{prefix: "ghs_", minLen: 12},
+	{prefix: "ghr_", minLen: 12},
+	{prefix: "xoxb-", minLen: 12},
+	{prefix: "xoxp-", minLen: 12},
+	{prefix: "xoxa-", minLen: 12},
+	{prefix: "xoxr-", minLen: 12},
+	{prefix: "AIza", minLen: 20},
+	{prefix: "AKIA", minLen: 16},
+}
+
+func scrubPanicAPIKeys(parseText string) string {
+	var parseBuilder strings.Builder
+	parseCursor := 0
+	parseI := 0
+	for parseI < len(parseText) {
+		if parseI > 0 && !isPanicWordBoundaryByte(parseText[parseI-1]) {
+			parseI++
+			continue
+		}
+		parseMatchedLen := 0
+		for _, parseRule := range panicAPIKeyPrefixes {
+			if strings.HasPrefix(parseText[parseI:], parseRule.prefix) {
+				parseEnd := parseI + len(parseRule.prefix)
+				for parseEnd < len(parseText) && isPanicSecretTokenByte(parseText[parseEnd]) {
+					parseEnd++
+				}
+				if parseEnd-parseI >= parseRule.minLen {
+					parseMatchedLen = parseEnd - parseI
+					break
+				}
+			}
+		}
+		if parseMatchedLen > 0 {
+			parseBuilder.WriteString(parseText[parseCursor:parseI])
+			parseBuilder.WriteString(telemetryredaction.RedactedValue)
+			parseI += parseMatchedLen
+			parseCursor = parseI
+			continue
+		}
+		parseI++
+	}
+	if parseCursor == 0 {
+		return parseText
+	}
+	parseBuilder.WriteString(parseText[parseCursor:])
+	return parseBuilder.String()
+}
+
+var panicSecretKVKeys = []struct {
+	name      string
+	allowOpen bool // allows unquoted "key: value" in addition to "key=value" and JSON "key":"value"
+}{
+	{name: "client_secret", allowOpen: true},
+	{name: "access_token", allowOpen: true},
+	{name: "refresh_token", allowOpen: true},
+	{name: "private_key", allowOpen: true},
+	{name: "auth_token", allowOpen: true},
+	{name: "secret_key", allowOpen: true},
+	{name: "secret-key", allowOpen: true},
+	{name: "x-api-key", allowOpen: true},
+	{name: "authorization", allowOpen: true},
+	{name: "password", allowOpen: true},
+	{name: "api_key", allowOpen: true},
+	{name: "api-key", allowOpen: true},
+	{name: "id_token", allowOpen: true},
+	{name: "apikey", allowOpen: true},
+	{name: "passwd", allowOpen: true},
+	{name: "secret", allowOpen: true},
+	{name: "token", allowOpen: false},
+	{name: "pwd", allowOpen: true},
+}
+
+func scrubPanicKeyValueSecrets(parseText string) string {
+	parseLower := strings.ToLower(parseText)
+	var parseBuilder strings.Builder
+	parseCursor := 0
+	parseI := 0
+	for parseI < len(parseText) {
+		if parseI > 0 && !isPanicWordBoundaryByte(parseText[parseI-1]) {
+			parseI++
+			continue
+		}
+		parseMatchedEnd := -1
+		parseValStart := -1
+		parseValEnd := -1
+		for _, parseKey := range panicSecretKVKeys {
+			if !strings.HasPrefix(parseLower[parseI:], parseKey.name) {
+				continue
+			}
+			parseAfterKey := parseI + len(parseKey.name)
+			parseWasQuotedKey := parseI > 0 && (parseText[parseI-1] == '"' || parseText[parseI-1] == '\'')
+			if parseAfterKey < len(parseText) && (parseText[parseAfterKey] == '"' || parseText[parseAfterKey] == '\'') {
+				parseAfterKey++
+			}
+			for parseAfterKey < len(parseText) && (parseText[parseAfterKey] == ' ' || parseText[parseAfterKey] == '\t') {
+				parseAfterKey++
+			}
+			if parseAfterKey >= len(parseText) {
+				continue
+			}
+			parseSep := parseText[parseAfterKey]
+			if parseSep != '=' && parseSep != ':' {
+				continue
+			}
+			if parseSep == ':' && !parseKey.allowOpen && !parseWasQuotedKey {
+				continue
+			}
+			parseScan := parseAfterKey + 1
+			for parseScan < len(parseText) && (parseText[parseScan] == ' ' || parseText[parseScan] == '\t') {
+				parseScan++
+			}
+			if parseScan >= len(parseText) {
+				continue
+			}
+			var parseQuote byte
+			if parseText[parseScan] == '"' || parseText[parseScan] == '\'' {
+				parseQuote = parseText[parseScan]
+				parseScan++
+			}
+			parseStart := parseScan
+			for parseScan < len(parseText) {
+				parseC := parseText[parseScan]
+				if parseQuote != 0 {
+					if parseC == parseQuote {
+						break
+					}
+					if parseC == '\n' || parseC == '\r' {
+						break
+					}
+				} else if !isPanicSecretTokenByte(parseC) {
+					break
+				}
+				parseScan++
+			}
+			if parseScan > parseStart &&
+				parseText[parseStart:parseScan] != telemetryredaction.RedactedValue &&
+				!(parseQuote == 0 && strings.HasPrefix(parseText[parseStart:], telemetryredaction.RedactedValue)) {
+				parseValStart = parseStart
+				parseValEnd = parseScan
+				parseMatchedEnd = parseScan
+				break
+			}
+		}
+		if parseMatchedEnd >= 0 {
+			parseBuilder.WriteString(parseText[parseCursor:parseValStart])
+			parseBuilder.WriteString(telemetryredaction.RedactedValue)
+			parseCursor = parseValEnd
+			parseI = parseValEnd
+			continue
+		}
+		parseI++
+	}
+	if parseCursor == 0 {
+		return parseText
+	}
+	parseBuilder.WriteString(parseText[parseCursor:])
+	return parseBuilder.String()
 }
 
 func currentPanicRedactionPolicy(parsePath string, parseField string) (PanicReportRedactionPolicy, bool) {
@@ -827,21 +1183,22 @@ func ActionableFrameworkPanic(parseOptions ActionablePanicOptions) string {
 // buildUnhandledPanicReport is a core package helper.
 func buildUnhandledPanicReport(parseSource string, parsePhase PanicPhase, parseSubject string, parsePath string, parseComponentStack []string, parseRecovered any) PanicReport {
 	parseContext := buildPanicReportContext(parseSource, parsePhase, parseSubject, parsePath, parseComponentStack, parseRecovered)
+	parseReport := redactPanicReport(buildPanicReport(parseContext))
 	reportDiagnosticWithContextDetails(
-		parseContext.Source,
+		parseReport.Source,
 		DiagnosticError,
-		fmt.Sprintf("uncaught %s panic in %s: %s", parseContext.Phase, parseContext.Subject, parseContext.Summary),
-		parseContext.Path,
-		parseContext.ComponentStack,
-		parseContext.TopFrame,
-		parseContext.Consequence,
+		fmt.Sprintf("uncaught %s panic in %s: %s", parseReport.Phase, parseReport.Subject, parseReport.Summary),
+		parseReport.Path,
+		parseReport.ComponentStack,
+		parseReport.TopFrame,
+		parseReport.Consequence,
 		mergePanicReportFields(map[string]string{
-			"phase":   string(parseContext.Phase),
-			"where":   parseContext.Subject,
-			"summary": parseContext.Summary,
-		}, panicArtifactFields(parseContext.Artifact)),
+			"phase":   string(parseReport.Phase),
+			"where":   parseReport.Subject,
+			"summary": parseReport.Summary,
+		}, panicArtifactFields(parseReport.Artifact)),
 	)
-	return buildPanicReport(parseContext)
+	return parseReport
 }
 
 // ReportUnhandledPanicContext is a core package helper.
@@ -872,14 +1229,14 @@ func finalizeUnhandledPanicContext(parseSource string, parsePhase PanicPhase, pa
 		if shouldHideRawPanicOutput() {
 			return parseOriginal, true
 		}
-		panic(parseOriginal)
+		panic(reportedPanic{Original: parseOriginal}) //errcode:ok re-panic already-reported panic envelope
 	}
 	parseReport := buildUnhandledPanicReport(parseSource, parsePhase, parseSubject, parsePath, parseComponentStack, parseRecovered)
 	emitWrappedPanicReport(parseReport)
 	if shouldHideRawPanicOutput() {
 		return parseRecovered, true
 	}
-	panic(parseRecovered)
+	panic(reportedPanic{Original: parseRecovered}) //errcode:ok re-panic already-reported panic envelope
 }
 
 // markUnhandledPanicContext is a core package helper.

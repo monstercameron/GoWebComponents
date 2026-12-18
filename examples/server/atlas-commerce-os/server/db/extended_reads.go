@@ -139,6 +139,9 @@ func (parseS *Store) ProductComments(parseCtx context.Context, parseProductSlug 
 		}
 		parseItems = append(parseItems, parseItem)
 	}
+	if err := parseRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate product comments: %w", err)
+	}
 	return parseItems, nil
 }
 
@@ -160,6 +163,9 @@ func (parseS *Store) RelatedProducts(parseCtx context.Context, parseProductSlug 
 		}
 		parseItems = append(parseItems, parseItem)
 	}
+	if err := parseRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate related products: %w", err)
+	}
 	if len(parseItems) < 3 {
 		parseFallbackRows, parseErr3 := parseS.db.QueryContext(parseCtx, `select sku, slug, title, category, price_cents, status, summary, seo_description from products where sku <> ? and category <> ? order by title asc limit ?`, parseProduct.SKU, parseProduct.Category, 3-len(parseItems))
 		if parseErr3 != nil {
@@ -172,6 +178,9 @@ func (parseS *Store) RelatedProducts(parseCtx context.Context, parseProductSlug 
 				return nil, fmt.Errorf("scan fallback related product: %w", parseErr4)
 			}
 			parseItems = append(parseItems, parseItem2)
+		}
+		if err := parseFallbackRows.Err(); err != nil {
+			return nil, fmt.Errorf("iterate fallback related products: %w", err)
 		}
 	}
 	parseResult := make([]RelatedProductRecord, 0, len(parseItems))
@@ -247,6 +256,9 @@ func (parseS *Store) ThresholdHistory(parseCtx context.Context, parseSku string)
 		}
 		parseItems = append(parseItems, parseItem)
 	}
+	if err := parseRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate threshold history: %w", err)
+	}
 	return parseItems, nil
 }
 
@@ -267,6 +279,9 @@ func (parseS *Store) TransferRecommendations(parseCtx context.Context, parseSku 
 			return nil, fmt.Errorf("scan transfer recommendation lane: %w", parseErr2)
 		}
 		parseLanes = append(parseLanes, parseItem)
+	}
+	if err := parseRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate transfer recommendations: %w", err)
 	}
 	if len(parseLanes) < 2 {
 		return []TransferRecommendationRecord{}, nil
@@ -326,6 +341,9 @@ func (parseS *Store) TransferLines(parseCtx context.Context, parseTransferID str
 		}
 		parseItems = append(parseItems, parseItem)
 	}
+	if err := parseRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate transfer lines: %w", err)
+	}
 	return parseItems, nil
 }
 
@@ -354,6 +372,9 @@ func (parseS *Store) ReceivingLines(parseCtx context.Context, parseSessionID str
 			return nil, fmt.Errorf("scan receiving line: %w", parseErr2)
 		}
 		parseItems = append(parseItems, parseItem)
+	}
+	if err := parseRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate receiving lines: %w", err)
 	}
 	return parseItems, nil
 }
@@ -384,6 +405,9 @@ func (parseS *Store) PurchaseOrders(parseCtx context.Context) ([]PurchaseOrderRe
 		}
 		parseItems = append(parseItems, parseItem)
 	}
+	if err := parseRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate purchase orders: %w", err)
+	}
 	return parseItems, nil
 }
 
@@ -400,6 +424,9 @@ func (parseS *Store) PurchaseOrdersByWarehouse(parseCtx context.Context, parseWa
 			return nil, fmt.Errorf("scan purchase order by warehouse: %w", parseErr2)
 		}
 		parseItems = append(parseItems, parseItem)
+	}
+	if err := parseRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate purchase orders by warehouse: %w", err)
 	}
 	return parseItems, nil
 }
@@ -426,6 +453,9 @@ func (parseS *Store) PurchaseOrderLines(parseCtx context.Context, parsePurchaseO
 			return nil, fmt.Errorf("scan purchase order line: %w", parseErr2)
 		}
 		parseItems = append(parseItems, parseItem)
+	}
+	if err := parseRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate purchase order lines: %w", err)
 	}
 	return parseItems, nil
 }

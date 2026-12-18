@@ -46,9 +46,9 @@ func TestRemoteRefreshUpdatesCurrentAndNotifiesSubscribers(parseT *testing.T) {
 	parseP := NewRemoteProvider(parseSetA, parseSuccessFetch(parseSetB))
 
 	var parseGot Set
-	var parseCalled int32
+	var parseCalled atomic.Int32
 	parseUnsub := parseP.Subscribe(func(parseS Set) {
-		atomic.StoreInt32(&parseCalled, 1)
+		parseCalled.Store(1)
 		parseGot = parseS
 	})
 	defer parseUnsub()
@@ -61,7 +61,7 @@ func TestRemoteRefreshUpdatesCurrentAndNotifiesSubscribers(parseT *testing.T) {
 	if parseCurrent.GetValue("alpha", "") != "updated" {
 		parseT.Fatalf("Current not updated: %+v", parseCurrent)
 	}
-	if atomic.LoadInt32(&parseCalled) == 0 {
+	if parseCalled.Load() == 0 {
 		parseT.Fatal("subscriber was not notified")
 	}
 	if parseGot.GetValue("alpha", "") != "updated" {
@@ -260,11 +260,11 @@ func TestPollKeepsThroughFailuresThenSucceeds(parseT *testing.T) {
 	parseP := NewRemoteProvider(parseSetA, parseFetch)
 
 	// Count sleep calls to know when to cancel.
-	var parseSleepCount int32
+	var parseSleepCount atomic.Int32
 	parseCtx, parseCancel := context.WithCancel(context.Background())
 
 	parseSleep := func(parseC context.Context, _ time.Duration) error {
-		parseN := atomic.AddInt32(&parseSleepCount, 1)
+		parseN := parseSleepCount.Add(1)
 		// Cancel after the third sleep (i.e., after the successful fetch).
 		if parseN >= 3 {
 			parseCancel()

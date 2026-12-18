@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/fxamacker/cbor/v2"
 	"github.com/monstercameron/GoWebComponents/v8/internal/errcode"
 )
 
@@ -156,14 +155,45 @@ type SSRBootstrapSizeReport struct {
 
 // escapeJSONForInlineScript is a core package helper.
 func escapeJSONForInlineScript(parseText string) string {
-	parseReplacer := strings.NewReplacer(
-		"<", `\u003c`,
-		">", `\u003e`,
-		"&", `\u0026`,
-		"\u2028", `\u2028`,
-		"\u2029", `\u2029`,
-	)
-	return parseReplacer.Replace(parseText)
+	var parseBuilder strings.Builder
+	parseLast := 0
+	for parseIdx := 0; parseIdx < len(parseText); parseIdx++ {
+		var parseEscaped string
+		parseStep := 1
+		switch parseText[parseIdx] {
+		case '<':
+			parseEscaped = `\u003c`
+		case '>':
+			parseEscaped = `\u003e`
+		case '&':
+			parseEscaped = `\u0026`
+		case 0xE2:
+			if parseIdx+2 < len(parseText) && parseText[parseIdx+1] == 0x80 {
+				if parseText[parseIdx+2] == 0xA8 {
+					parseEscaped = `\u2028`
+					parseStep = 3
+				} else if parseText[parseIdx+2] == 0xA9 {
+					parseEscaped = `\u2029`
+					parseStep = 3
+				}
+			}
+		}
+		if parseEscaped == "" {
+			continue
+		}
+		if parseBuilder.Len() == 0 {
+			parseBuilder.Grow(len(parseText) + 16)
+		}
+		parseBuilder.WriteString(parseText[parseLast:parseIdx])
+		parseBuilder.WriteString(parseEscaped)
+		parseLast = parseIdx + parseStep
+		parseIdx += parseStep - 1
+	}
+	if parseLast == 0 {
+		return parseText
+	}
+	parseBuilder.WriteString(parseText[parseLast:])
+	return parseBuilder.String()
 }
 
 // normalizeSSRPayloadOptions is a core package helper.
@@ -306,7 +336,7 @@ func encodeSSRPayloadEnvelope(parseValue any, parseOptions SSRPayloadOptions) (S
 		}
 		parseEnvelope.Text = strconv.FormatInt(parseStamp2.UTC().UnixNano(), 10)
 	case SSRPayloadEncodingCBOR:
-		parseEncoded2, parseErr6 := cbor.Marshal(parseValue)
+		parseEncoded2, parseErr6 := marshalSSRCBOR(parseValue)
 		if parseErr6 != nil {
 			return SSRPayloadEnvelope{}, parseErr6
 		}
@@ -418,7 +448,7 @@ func decodeSSRPayloadEnvelope[T any](parseEnvelope SSRPayloadEnvelope) (T, error
 		}
 		return assignDecodedSSRValue[T](time.Unix(0, parseNs).UTC())
 	case SSRPayloadEncodingCBOR:
-		if parseErr5 := cbor.Unmarshal(parseEnvelope.Binary, &parseValue); parseErr5 != nil {
+		if parseErr5 := unmarshalSSRCBOR(parseEnvelope.Binary, &parseValue); parseErr5 != nil {
 			return parseValue, parseErr5
 		}
 		return parseValue, nil
@@ -733,11 +763,7 @@ func MarshalSSRStateUpdateText(parseUpdate SSRStateUpdate) ([]byte, error) {
 	if parseErr != nil {
 		return nil, parseErr
 	}
-	parseEncoded, parseErr := json.Marshal(parseUpdate)
-	if parseErr != nil {
-		return nil, parseErr
-	}
-	return []byte(escapeJSONForInlineScript(string(parseEncoded))), nil
+	return marshalInlineScriptJSON(&parseUpdate)
 }
 
 // UnmarshalSSRStateUpdateText decodes a JSON text state-update envelope.
@@ -758,7 +784,7 @@ func MarshalSSRStateUpdateBinary(parseUpdate SSRStateUpdate) ([]byte, error) {
 	if parseErr != nil {
 		return nil, parseErr
 	}
-	return cbor.Marshal(parseUpdate)
+	return marshalSSRCBOR(parseUpdate)
 }
 
 // UnmarshalSSRStateUpdateBinary decodes a CBOR state-update envelope.
@@ -767,7 +793,7 @@ func UnmarshalSSRStateUpdateBinary(parseData []byte) (SSRStateUpdate, error) {
 		return normalizeSSRStateUpdate(SSRStateUpdate{})
 	}
 	var parseUpdate SSRStateUpdate
-	if parseErr := cbor.Unmarshal(parseData, &parseUpdate); parseErr != nil {
+	if parseErr := unmarshalSSRCBOR(parseData, &parseUpdate); parseErr != nil {
 		return SSRStateUpdate{}, parseErr
 	}
 	return normalizeSSRStateUpdate(parseUpdate)

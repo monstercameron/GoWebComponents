@@ -42,6 +42,11 @@ func NewText(parseReplica string) *Text {
 	return &Text{replica: parseReplica, elems: map[elemID]*textElem{}}
 }
 
+// NewAutoText creates an empty collaborative text with a freshly generated UUIDv7 replica id.
+func NewAutoText() *Text {
+	return NewText(NewClientID())
+}
+
 // nextID mints the next id for a local operation, advancing this replica's sequence clock.
 func (parseT *Text) nextID() elemID {
 	parseT.seq++

@@ -89,13 +89,19 @@ type componentIdentityCacheValue struct {
 // handle the caller owns; what is gone is the ACCIDENTAL swap between unrelated
 // siblings.
 func getComponentHandle(parseComponent any) *runtime.ComponentType {
-	parsePrettyName, parseQualifiedName := describeComponentIdentity(parseComponent)
+	return getComponentHandleWithRenderer(parseComponent, nil)
+}
+
+// getComponentHandleWithRenderer resolves a component handle and lets typed callers supply
+// their own static renderer factory on cache miss instead of building a reflection renderer.
+func getComponentHandleWithRenderer(component any, buildRenderer func() func(any, map[string]any) *runtime.Element) *runtime.ComponentType {
+	parsePrettyName, parseQualifiedName := describeComponentIdentity(component)
 	parseIdentity := parseQualifiedName
 	if strings.TrimSpace(parseIdentity) == "" {
 		parseIdentity = parsePrettyName
 	}
 	if strings.TrimSpace(parseIdentity) == "" {
-		parseIdentity = reflect.TypeOf(parseComponent).String()
+		parseIdentity = reflect.TypeOf(component).String()
 	}
 
 	if parseCached, parseOk := componentHandleCache.Load(parseIdentity); parseOk {
@@ -106,7 +112,7 @@ func getComponentHandle(parseComponent any) *runtime.ComponentType {
 		// already holds the right implementation and the right renderer. Return
 		// it untouched — no allocation, no renderer rebuild, no lock. This is
 		// the overwhelmingly common case and it costs one map load.
-		if handle.ImplementationMatches(parseComponent) {
+		if handle.ImplementationMatches(component) {
 			return handle
 		}
 		// A different function value under the same name: a fresh closure from
@@ -120,10 +126,10 @@ func getComponentHandle(parseComponent any) *runtime.ComponentType {
 		// under a per-closure key either: closures are re-created per render,
 		// so a per-closure cache is an unbounded leak. The handle lives and
 		// dies with the element that owns it.
-		return runtime.NewComponentType(parseIdentity, parsePrettyName, parseQualifiedName, parseComponent, buildComponentRenderer(parseComponent))
+		return runtime.NewComponentType(parseIdentity, parsePrettyName, parseQualifiedName, component, selectComponentRenderer(component, buildRenderer))
 	}
 
-	handle := runtime.NewComponentType(parseIdentity, parsePrettyName, parseQualifiedName, parseComponent, buildComponentRenderer(parseComponent))
+	handle := runtime.NewComponentType(parseIdentity, parsePrettyName, parseQualifiedName, component, selectComponentRenderer(component, buildRenderer))
 	parseStored, isParseLoaded := componentHandleCache.LoadOrStore(parseIdentity, handle)
 	if !isParseLoaded {
 		return handle
@@ -133,10 +139,18 @@ func getComponentHandle(parseComponent any) *runtime.ComponentType {
 	// theirs — the same non-mutation rule as the hit path, applied to a race
 	// that used to silently clobber another goroutine's implementation.
 	parseResolved := parseStored.(*runtime.ComponentType)
-	if parseResolved.ImplementationMatches(parseComponent) {
+	if parseResolved.ImplementationMatches(component) {
 		return parseResolved
 	}
 	return handle
+}
+
+// selectComponentRenderer returns the caller-supplied renderer when present or falls back to buildComponentRenderer.
+func selectComponentRenderer(component any, buildRenderer func() func(any, map[string]any) *runtime.Element) func(any, map[string]any) *runtime.Element {
+	if buildRenderer != nil {
+		return buildRenderer()
+	}
+	return buildComponentRenderer(component)
 }
 
 // buildComponentRenderer prepares one reusable renderer closure for a component implementation signature.
@@ -202,8 +216,8 @@ func buildComponentRenderer(parseComponent any) func(any, map[string]any) *runti
 			return nil
 		}
 
-		parseElement, _ := parseResults[0].Interface().(*runtime.Element)
-		return parseElement
+		element, _ := reflect.TypeAssert[*runtime.Element](parseResults[0])
+		return element
 	}
 
 	parseStored, _ := getComponentRenderCache.LoadOrStore(parseComponentType, parseRenderer)

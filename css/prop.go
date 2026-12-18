@@ -114,19 +114,19 @@ func Gap(v Length) Rule { return decl("gap", string(v)) }
 // Padding sets uniform padding; PaddingX/Y set the axis pairs.
 func Padding(v Length) Rule { return decl("padding", string(v)) }
 func PaddingX(v Length) Rule {
-	return Rule{decls: []declaration{{"padding-left", string(v)}, {"padding-right", string(v)}}}
+	return buildDeclsRule(declaration{"padding-left", string(v)}, declaration{"padding-right", string(v)})
 }
 func PaddingY(v Length) Rule {
-	return Rule{decls: []declaration{{"padding-top", string(v)}, {"padding-bottom", string(v)}}}
+	return buildDeclsRule(declaration{"padding-top", string(v)}, declaration{"padding-bottom", string(v)})
 }
 
 // Margin sets uniform margin; MarginX/Y set the axis pairs.
 func Margin(v Length) Rule { return decl("margin", string(v)) }
 func MarginX(v Length) Rule {
-	return Rule{decls: []declaration{{"margin-left", string(v)}, {"margin-right", string(v)}}}
+	return buildDeclsRule(declaration{"margin-left", string(v)}, declaration{"margin-right", string(v)})
 }
 func MarginY(v Length) Rule {
-	return Rule{decls: []declaration{{"margin-top", string(v)}, {"margin-bottom", string(v)}}}
+	return buildDeclsRule(declaration{"margin-top", string(v)}, declaration{"margin-bottom", string(v)})
 }
 
 // W / H / MinWidth / MaxWidth size a box (W=width, H=height).

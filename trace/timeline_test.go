@@ -2,7 +2,10 @@ package trace_test
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/monstercameron/GoWebComponents/v8/trace"
 )
@@ -449,5 +452,88 @@ func TestEndAfterWrapClosesTheRightSpan(parseT *testing.T) {
 		if !parseSpan.Open() {
 			parseT.Errorf("span %q was closed but never ended — End hit a neighbour across the wrap", parseSpan.ID)
 		}
+	}
+}
+
+func TestNewCorrelationIDIsUniqueAndTimeSortable(t *testing.T) {
+	first := trace.NewCorrelationID()
+	time.Sleep(2 * time.Millisecond)
+	second := trace.NewCorrelationID()
+
+	if first == "" || second == "" || first == second {
+		t.Fatalf("expected distinct non-empty correlation IDs, got %q and %q", first, second)
+	}
+	if len(first) != 36 || first[14] != '7' {
+		t.Fatalf("expected UUIDv7 format, got %q", first)
+	}
+	if len(second) != 36 || second[14] != '7' {
+		t.Fatalf("expected UUIDv7 format, got %q", second)
+	}
+	if first >= second {
+		t.Fatalf("expected time-ordered UUIDv7 IDs (%q < %q)", first, second)
+	}
+
+	recorder := buildRecorder(t, trace.ThreadRender)
+	spanID, err := recorder.Start("op", first, "", 10)
+	if err != nil {
+		t.Fatalf("Start with NewCorrelationID: %v", err)
+	}
+	if err := recorder.End(spanID, 20, ""); err != nil {
+		t.Fatalf("End: %v", err)
+	}
+	if !strings.Contains(string(recorder.Spans()[0].Correlation), "-") {
+		t.Fatalf("unexpected correlation in span: %+v", recorder.Spans()[0])
+	}
+}
+
+func TestRecorderAllIteratesOldestToNewestWithoutAllocations(t *testing.T) {
+	var nilRecorder *trace.Recorder
+	for range nilRecorder.All() {
+		t.Fatal("nil recorder must yield zero spans")
+	}
+
+	recorder, err := trace.NewRecorder(trace.ThreadRender, 4)
+	if err != nil {
+		t.Fatalf("NewRecorder: %v", err)
+	}
+	for range recorder.All() {
+		t.Fatal("empty recorder must yield zero spans")
+	}
+
+	corr := trace.NewCorrelationID()
+	for i := range 7 {
+		if _, startErr := recorder.Start(fmt.Sprintf("span-%d", i), corr, "", int64(i*10)); startErr != nil {
+			t.Fatalf("Start(%d): %v", i, startErr)
+		}
+	}
+
+	want := recorder.Spans()
+	got := slices.Collect(recorder.All())
+	if !slices.Equal(got, want) {
+		t.Fatalf("All() = %+v, want %+v", got, want)
+	}
+
+	// Early break stops cleanly after 2 items.
+	earlyCount := 0
+	for range recorder.All() {
+		earlyCount++
+		if earlyCount == 2 {
+			break
+		}
+	}
+	if earlyCount != 2 {
+		t.Fatalf("early break yielded %d items, want 2", earlyCount)
+	}
+
+	// Verify zero heap allocations during iteration.
+	allocs := testing.AllocsPerRun(100, func() {
+		for span := range recorder.All() {
+			if span.Name == "" {
+				t.Fatal("unexpected empty span name")
+			}
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("All() allocated %.2f times per run, want 0", allocs)
 	}
 }

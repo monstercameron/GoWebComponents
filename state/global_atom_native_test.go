@@ -81,10 +81,10 @@ func TestGlobalAtomUpdateIsAtomicUnderConcurrency(parseT *testing.T) {
 	const parsePerGoroutine = 200
 	var parseWG sync.WaitGroup
 	parseWG.Add(parseGoroutines)
-	for parseG := 0; parseG < parseGoroutines; parseG++ {
+	for range parseGoroutines {
 		go func() {
 			defer parseWG.Done()
-			for parseI := 0; parseI < parsePerGoroutine; parseI++ {
+			for range parsePerGoroutine {
 				parseAtom.Update(func(parsePrev int) int { return parsePrev + 1 })
 			}
 		}()

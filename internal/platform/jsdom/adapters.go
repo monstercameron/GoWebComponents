@@ -12,10 +12,13 @@ import (
 	"github.com/monstercameron/GoWebComponents/v8/internal/runtime"
 )
 
-// WASMDOMNode wraps a js.Value representing a DOM node.
+// WASMDOMNode wraps a js.Value (or a lazily-resolved JS batch-table ID)
+// representing a DOM node.
 type WASMDOMNode struct {
-	value   js.Value
-	batchID int
+	value    js.Value
+	batchID  int
+	adapter  *WASMDOMAdapter
+	released bool
 }
 
 var _ runtime.DOMNode = (*WASMDOMNode)(nil)
@@ -26,7 +29,28 @@ func NewWASMDOMNode(parseValue js.Value) runtime.DOMNode {
 }
 
 func (parseN *WASMDOMNode) IsNull() bool {
-	return parseN == nil || parseN.value.IsNull() || parseN.value.IsUndefined()
+	if parseN == nil {
+		return true
+	}
+	if parseN.batchID > 0 {
+		return false
+	}
+	return parseN.value.IsNull() || parseN.value.IsUndefined()
+}
+
+// ensureValue returns the underlying js.Value, materializing it lazily from
+// the JS node table on first non-batched access.
+func (parseN *WASMDOMNode) ensureValue() js.Value {
+	if parseN == nil {
+		return js.Null()
+	}
+	if !parseN.value.IsUndefined() && !parseN.value.IsNull() {
+		return parseN.value
+	}
+	if parseN.batchID > 0 && parseN.adapter != nil {
+		parseN.value = parseN.adapter.getRefNode(parseN.batchID)
+	}
+	return parseN.value
 }
 
 // liveWasmNode resolves a runtime.DOMNode to a *WASMDOMNode only when it is a
@@ -51,34 +75,48 @@ func (parseN *WASMDOMNode) Equals(parseOther runtime.DOMNode) bool {
 		return false
 	}
 	if parseOtherNode, parseOk := parseOther.(*WASMDOMNode); parseOk && parseOtherNode != nil {
-		return parseN.value.Equal(parseOtherNode.value)
+		if parseN == parseOtherNode {
+			return true
+		}
+		if parseN.batchID > 0 && parseOtherNode.batchID > 0 {
+			return parseN.batchID == parseOtherNode.batchID
+		}
+		return parseN.ensureValue().Equal(parseOtherNode.ensureValue())
 	}
 	return false
 }
 
 func (parseN *WASMDOMNode) Value() js.Value {
-	return parseN.value
+	return parseN.ensureValue()
 }
 
 // Focus implements runtime.Focuser by calling the element's focus() method. It is
 // a no-op when the underlying value is absent or not focusable.
 func (parseN *WASMDOMNode) Focus() {
-	if parseN == nil || !parseN.value.Truthy() {
+	if parseN == nil {
 		return
 	}
-	if parseFn := parseN.value.Get("focus"); parseFn.Type() == js.TypeFunction {
-		parseN.value.Call("focus")
+	parseVal := parseN.ensureValue()
+	if !parseVal.Truthy() {
+		return
+	}
+	if parseFn := parseVal.Get("focus"); parseFn.Type() == js.TypeFunction {
+		parseVal.Call("focus")
 	}
 }
 
 // callMethod invokes a zero/one-arg DOM method on the element when present, no-op otherwise.
 // Shared by the imperative-handle helpers below so each stays a one-liner like Focus.
 func (parseN *WASMDOMNode) callMethod(parseName string, parseArgs ...any) {
-	if parseN == nil || !parseN.value.Truthy() {
+	if parseN == nil {
 		return
 	}
-	if parseFn := parseN.value.Get(parseName); parseFn.Type() == js.TypeFunction {
-		parseN.value.Call(parseName, parseArgs...)
+	parseVal := parseN.ensureValue()
+	if !parseVal.Truthy() {
+		return
+	}
+	if parseFn := parseVal.Get(parseName); parseFn.Type() == js.TypeFunction {
+		parseVal.Call(parseName, parseArgs...)
 	}
 }
 
@@ -132,15 +170,26 @@ type WASMDOMAdapter struct {
 	appendChecked bool
 	appendFast    bool
 	// Cross-node attribute update batching state (see attr_batch.go).
-	attrBatchActive   bool
-	attrHelpersBound  bool
-	attrHelpersFailed bool
-	attrRegisterNode  js.Value
-	attrFlushBatch    js.Value
-	mutationBatchOps  []wasmDOMMutation
-	attrBatchPayload  []byte
-	removeFlushBatch  js.Value
-	removeBatchPairs  []interface{}
+	attrBatchActive     bool
+	attrHelpersBound    bool
+	attrHelpersFailed   bool
+	attrRegisterNode    js.Value
+	attrRegisterBatch   js.Value
+	attrGetRef          js.Value
+	bindChildrenFn      js.Value
+	bindChildrenByIDFn  js.Value
+	appendHTMLFn        js.Value
+	appendHTMLByIDFn    js.Value
+	removeTailFn        js.Value
+	removeTailByIDFn    js.Value
+	clearChildrenByIDFn js.Value
+	attrFlushBatch      js.Value
+	mutationBatchOps    []wasmDOMMutation
+	freeRefIDs          []int
+	attrBatchPayload    []byte
+	registerBatchNodes  []*WASMDOMNode
+	registerBatchValues []interface{}
+	removeFlushBatch    js.Value
 }
 
 type wasmBatchState struct {
@@ -421,14 +470,26 @@ func (parseA *WASMDOMAdapter) CreateHTMLFragment(parseHTML string) runtime.DOMNo
 }
 
 // AppendHTMLFragment parses and moves a whole sibling run under parseParent in
-// two bridge operations, leaving root handles to the runtime's lazy binder.
+// a single bridge call (via __gwcAppendHTML when helpers are active, falling
+// back to the two-call template path otherwise).
 func (parseA *WASMDOMAdapter) AppendHTMLFragment(parseParent runtime.DOMNode, parseHTML string) bool {
 	parseParentNode, parseOk := parseParent.(*WASMDOMNode)
-	if !parseOk || parseParentNode.IsNull() || parseHTML == "" || !parseA.ensureStoreTemplate() {
+	if !parseOk || parseParentNode.IsNull() || parseHTML == "" {
+		return false
+	}
+	if parseA.ensureAttrBatchHelpers() {
+		if parseParentNode.batchID > 0 && parseA.appendHTMLByIDFn.Type() == js.TypeFunction {
+			return parseA.appendHTMLByIDFn.Invoke(parseParentNode.batchID, parseHTML).Bool()
+		}
+		if parseA.appendHTMLFn.Type() == js.TypeFunction {
+			return parseA.appendHTMLFn.Invoke(parseParentNode.ensureValue(), parseHTML).Bool()
+		}
+	}
+	if !parseA.ensureStoreTemplate() {
 		return false
 	}
 	parseA.storeTemplate.Set("innerHTML", parseHTML)
-	parseParentNode.value.Call("appendChild", parseA.storeTemplateContent)
+	parseParentNode.ensureValue().Call("appendChild", parseA.storeTemplateContent)
 	return true
 }
 
@@ -456,7 +517,7 @@ func (parseA *WASMDOMAdapter) SetAttribute(parseNode runtime.DOMNode, parseName,
 		if parseA.queueAttrWrite(parseWasmNode, 'a', parseName, parseValue) {
 			return
 		}
-		parseWasmNode.value.Call("setAttribute", parseName, parseValue)
+		parseWasmNode.ensureValue().Call("setAttribute", parseName, parseValue)
 	}
 }
 
@@ -466,7 +527,7 @@ func (parseA *WASMDOMAdapter) GetAttribute(parseNode runtime.DOMNode, parseName 
 	if !parseOk || runtime.IsDOMNodeNull(parseWasmNode) {
 		return ""
 	}
-	parseAttributeValue := parseWasmNode.value.Call("getAttribute", parseName)
+	parseAttributeValue := parseWasmNode.ensureValue().Call("getAttribute", parseName)
 	if parseAttributeValue.IsNull() || parseAttributeValue.IsUndefined() {
 		return ""
 	}
@@ -478,14 +539,14 @@ func (parseA *WASMDOMAdapter) RemoveAttribute(parseNode runtime.DOMNode, parseNa
 		if parseA.queueAttrWrite(parseWasmNode, 'r', parseName, "") {
 			return
 		}
-		parseWasmNode.value.Call("removeAttribute", parseName)
+		parseWasmNode.ensureValue().Call("removeAttribute", parseName)
 	}
 }
 
 func (parseA *WASMDOMAdapter) SetProperty(parseNode runtime.DOMNode, parseName string, parseValue interface{}) {
 	if parseWasmNode, parseOk := liveWasmNode(parseNode); parseOk {
 		// Direct property set (fastest path)
-		parseWasmNode.value.Set(parseName, parseValue)
+		parseWasmNode.ensureValue().Set(parseName, parseValue)
 	}
 }
 
@@ -493,13 +554,13 @@ func (parseA *WASMDOMAdapter) AddPassiveEventListener(parseNode runtime.DOMNode,
 	if parseWasmNode, parseOk := liveWasmNode(parseNode); parseOk {
 		parseOptions := js.Global().Get("Object").New()
 		parseOptions.Set("passive", true)
-		parseWasmNode.value.Call("addEventListener", parseEventType, parseHandler, parseOptions)
+		parseWasmNode.ensureValue().Call("addEventListener", parseEventType, parseHandler, parseOptions)
 	}
 }
 
 func (parseA *WASMDOMAdapter) RemovePassiveEventListener(parseNode runtime.DOMNode, parseEventType string, parseHandler any) {
 	if parseWasmNode, parseOk := liveWasmNode(parseNode); parseOk {
-		parseWasmNode.value.Call("removeEventListener", parseEventType, parseHandler)
+		parseWasmNode.ensureValue().Call("removeEventListener", parseEventType, parseHandler)
 	}
 }
 
@@ -508,8 +569,9 @@ func (parseA *WASMDOMAdapter) GetProperty(parseNode runtime.DOMNode, parseName s
 		return nil
 	}
 	if parseWasmNode, parseOk := parseNode.(*WASMDOMNode); parseOk {
-		if !parseWasmNode.value.IsNull() && !parseWasmNode.value.IsUndefined() {
-			return parseWasmNode.value.Get(parseName)
+		parseVal := parseWasmNode.ensureValue()
+		if !parseVal.IsNull() && !parseVal.IsUndefined() {
+			return parseVal.Get(parseName)
 		}
 	}
 	return nil
@@ -527,12 +589,12 @@ func (parseA *WASMDOMAdapter) AppendChild(parseParent, parseChild runtime.DOMNod
 	if parseDepth := len(parseA.batchStack); parseDepth > 0 {
 		parseState := &parseA.batchStack[parseDepth-1]
 		if parseState.parent == parseParentNode {
-			parseState.children = append(parseState.children, parseChildNode.value)
+			parseState.children = append(parseState.children, parseChildNode.ensureValue())
 			return
 		}
 	}
 
-	parseA.appendDOMChildren(parseParentNode.value, parseChildNode.value)
+	parseA.appendDOMChildren(parseParentNode.ensureValue(), parseChildNode.ensureValue())
 }
 
 func (parseA *WASMDOMAdapter) RemoveChild(parseParent, parseChild runtime.DOMNode) {
@@ -544,11 +606,13 @@ func (parseA *WASMDOMAdapter) RemoveChild(parseParent, parseChild runtime.DOMNod
 	if !parseParentNode.IsNull() && !parseChildNode.IsNull() && parseA.queueChildRemoval(parseParentNode, parseChildNode) {
 		return
 	}
-	parseChildParent := parseChildNode.value.Get("parentNode")
-	if parseChildParent.IsNull() || parseChildParent.IsUndefined() || !parseChildParent.Equal(parseParentNode.value) {
+	parseChildVal := parseChildNode.ensureValue()
+	parseParentVal := parseParentNode.ensureValue()
+	parseChildParent := parseChildVal.Get("parentNode")
+	if parseChildParent.IsNull() || parseChildParent.IsUndefined() || !parseChildParent.Equal(parseParentVal) {
 		return
 	}
-	parseChildNode.value.Call("remove")
+	parseChildVal.Call("remove")
 }
 
 func (parseA *WASMDOMAdapter) InsertBefore(parseParent, parseNewNode, parseReferenceNode runtime.DOMNode) {
@@ -556,11 +620,12 @@ func (parseA *WASMDOMAdapter) InsertBefore(parseParent, parseNewNode, parseRefer
 	parseNewN, parseOk2 := parseNewNode.(*WASMDOMNode)
 	parseRefN, parseOk3 := parseReferenceNode.(*WASMDOMNode)
 	if parseOk1 && parseOk2 && parseOk3 {
-		parseRefParent := parseRefN.value.Get("parentNode")
-		if parseRefParent.IsNull() || parseRefParent.IsUndefined() || !parseRefParent.Equal(parseParentN.value) {
+		parseRefVal := parseRefN.ensureValue()
+		parseRefParent := parseRefVal.Get("parentNode")
+		if parseRefParent.IsNull() || parseRefParent.IsUndefined() || !parseRefParent.Equal(parseParentN.ensureValue()) {
 			return
 		}
-		parseRefN.value.Call("before", parseNewN.value)
+		parseRefVal.Call("before", parseNewN.ensureValue())
 	}
 }
 
@@ -569,11 +634,12 @@ func (parseA *WASMDOMAdapter) ReplaceChild(parseParent, parseNewNode, parseOldNo
 	parseNewN, parseOk2 := parseNewNode.(*WASMDOMNode)
 	parseOldN, parseOk3 := parseOldNode.(*WASMDOMNode)
 	if parseOk1 && parseOk2 && parseOk3 {
-		parseOldParent := parseOldN.value.Get("parentNode")
-		if parseOldParent.IsNull() || parseOldParent.IsUndefined() || !parseOldParent.Equal(parseParentN.value) {
+		parseOldVal := parseOldN.ensureValue()
+		parseOldParent := parseOldVal.Get("parentNode")
+		if parseOldParent.IsNull() || parseOldParent.IsUndefined() || !parseOldParent.Equal(parseParentN.ensureValue()) {
 			return
 		}
-		parseOldN.value.Call("replaceWith", parseNewN.value)
+		parseOldVal.Call("replaceWith", parseNewN.ensureValue())
 	}
 }
 
@@ -584,7 +650,11 @@ func (parseA *WASMDOMAdapter) ReplaceChildren(parseParent runtime.DOMNode, parse
 		return
 	}
 	if len(parseChildren) == 0 {
-		parseParentNode.value.Call("replaceChildren")
+		if parseParentNode.batchID > 0 && parseA.ensureAttrBatchHelpers() && parseA.clearChildrenByIDFn.Type() == js.TypeFunction {
+			parseA.clearChildrenByIDFn.Invoke(parseParentNode.batchID)
+			return
+		}
+		parseParentNode.ensureValue().Call("replaceChildren")
 		return
 	}
 	getArgs := parseA.getBatchChildren()
@@ -594,9 +664,9 @@ func (parseA *WASMDOMAdapter) ReplaceChildren(parseParent runtime.DOMNode, parse
 			parseA.storeBatchChildren(getArgs)
 			return
 		}
-		getArgs = append(getArgs, parseChildNode.value)
+		getArgs = append(getArgs, parseChildNode.ensureValue())
 	}
-	parseParentNode.value.Call("replaceChildren", getArgs...)
+	parseParentNode.ensureValue().Call("replaceChildren", getArgs...)
 	parseA.storeBatchChildren(getArgs)
 }
 
@@ -687,7 +757,7 @@ func (parseA *WASMDOMAdapter) GetElementsByTagName(parseTagName string) []runtim
 
 func (parseA *WASMDOMAdapter) GetInnerHTML(parseNode runtime.DOMNode) string {
 	if parseWasmNode, parseOk := liveWasmNode(parseNode); parseOk {
-		return parseWasmNode.value.Get("innerHTML").String()
+		return parseWasmNode.ensureValue().Get("innerHTML").String()
 	}
 	return ""
 }
@@ -701,7 +771,7 @@ func (parseA *WASMDOMAdapter) SetTextContent(parseNode runtime.DOMNode, parseTex
 		if parseA.queueTextWrite(parseWasmNode, parseText) {
 			return
 		}
-		parseValue := parseWasmNode.value
+		parseValue := parseWasmNode.ensureValue()
 		parseNodeType := parseValue.Get("nodeType")
 		if parseNodeType.Type() == js.TypeNumber && parseNodeType.Int() == 3 {
 			// Updating Text.data/nodeValue produces one characterData mutation.
@@ -735,35 +805,35 @@ func (parseA *WASMDOMAdapter) SetTextContent(parseNode runtime.DOMNode, parseTex
 
 func (parseA *WASMDOMAdapter) GetTextContent(parseNode runtime.DOMNode) string {
 	if parseWasmNode, parseOk := parseNode.(*WASMDOMNode); parseOk && !parseWasmNode.IsNull() {
-		return parseWasmNode.value.Get("textContent").String()
+		return parseWasmNode.ensureValue().Get("textContent").String()
 	}
 	return ""
 }
 
 func (parseA *WASMDOMAdapter) AddClass(parseNode runtime.DOMNode, parseClassName string) {
 	if parseWasmNode, parseOk := liveWasmNode(parseNode); parseOk {
-		parseClassList := parseWasmNode.value.Get("classList")
+		parseClassList := parseWasmNode.ensureValue().Get("classList")
 		parseClassList.Call("add", parseClassName)
 	}
 }
 
 func (parseA *WASMDOMAdapter) RemoveClass(parseNode runtime.DOMNode, parseClassName string) {
 	if parseWasmNode, parseOk := liveWasmNode(parseNode); parseOk {
-		parseClassList := parseWasmNode.value.Get("classList")
+		parseClassList := parseWasmNode.ensureValue().Get("classList")
 		parseClassList.Call("remove", parseClassName)
 	}
 }
 
 func (parseA *WASMDOMAdapter) ToggleClass(parseNode runtime.DOMNode, parseClassName string) {
 	if parseWasmNode, parseOk := liveWasmNode(parseNode); parseOk {
-		parseClassList := parseWasmNode.value.Get("classList")
+		parseClassList := parseWasmNode.ensureValue().Get("classList")
 		parseClassList.Call("toggle", parseClassName)
 	}
 }
 
 func (parseA *WASMDOMAdapter) GetParent(parseNode runtime.DOMNode) runtime.DOMNode {
 	if parseWasmNode, parseOk := liveWasmNode(parseNode); parseOk {
-		parseParent := parseWasmNode.value.Get("parentNode")
+		parseParent := parseWasmNode.ensureValue().Get("parentNode")
 		if !parseParent.IsNull() && !parseParent.IsUndefined() {
 			return &WASMDOMNode{value: parseParent}
 		}
@@ -773,7 +843,7 @@ func (parseA *WASMDOMAdapter) GetParent(parseNode runtime.DOMNode) runtime.DOMNo
 
 func (parseA *WASMDOMAdapter) GetChildren(parseNode runtime.DOMNode) []runtime.DOMNode {
 	if parseWasmNode, parseOk := liveWasmNode(parseNode); parseOk {
-		parseChildren := parseWasmNode.value.Get("children")
+		parseChildren := parseWasmNode.ensureValue().Get("children")
 		parseLength := parseChildren.Get("length").Int()
 
 		parseNodes := make([]runtime.DOMNode, parseLength)
@@ -787,7 +857,7 @@ func (parseA *WASMDOMAdapter) GetChildren(parseNode runtime.DOMNode) []runtime.D
 
 func (parseA *WASMDOMAdapter) GetFirstChild(parseNode runtime.DOMNode) runtime.DOMNode {
 	if parseWasmNode, parseOk := liveWasmNode(parseNode); parseOk {
-		parseFirstChild := parseWasmNode.value.Get("firstChild")
+		parseFirstChild := parseWasmNode.ensureValue().Get("firstChild")
 		if !parseFirstChild.IsNull() && !parseFirstChild.IsUndefined() {
 			return &WASMDOMNode{value: parseFirstChild}
 		}
@@ -797,7 +867,7 @@ func (parseA *WASMDOMAdapter) GetFirstChild(parseNode runtime.DOMNode) runtime.D
 
 func (parseA *WASMDOMAdapter) GetNextSibling(parseNode runtime.DOMNode) runtime.DOMNode {
 	if parseWasmNode, parseOk := liveWasmNode(parseNode); parseOk {
-		parseNextSibling := parseWasmNode.value.Get("nextSibling")
+		parseNextSibling := parseWasmNode.ensureValue().Get("nextSibling")
 		if !parseNextSibling.IsNull() && !parseNextSibling.IsUndefined() {
 			return &WASMDOMNode{value: parseNextSibling}
 		}
@@ -807,14 +877,14 @@ func (parseA *WASMDOMAdapter) GetNextSibling(parseNode runtime.DOMNode) runtime.
 
 func (parseA *WASMDOMAdapter) SetStyle(parseNode runtime.DOMNode, parseProperty, parseValue string) {
 	if parseWasmNode, parseOk := liveWasmNode(parseNode); parseOk {
-		parseStyle := parseWasmNode.value.Get("style")
+		parseStyle := parseWasmNode.ensureValue().Get("style")
 		parseStyle.Set(parseProperty, parseValue)
 	}
 }
 
 func (parseA *WASMDOMAdapter) SetStyles(parseNode runtime.DOMNode, parseStyles map[string]string) {
 	if parseWasmNode, parseOk := liveWasmNode(parseNode); parseOk {
-		parseStyle := parseWasmNode.value.Get("style")
+		parseStyle := parseWasmNode.ensureValue().Get("style")
 		// Batch style updates by caching style object
 		for parseProperty, parseValue := range parseStyles {
 			parseStyle.Set(parseProperty, parseValue)
@@ -839,7 +909,7 @@ func (parseA *WASMDOMAdapter) EndBatch() {
 	parseState := parseA.batchStack[parseDepth-1]
 	parseA.batchStack = parseA.batchStack[:parseDepth-1]
 	if parseState.parent != nil && len(parseState.children) > 0 {
-		parseA.appendDOMChildren(parseState.parent.value, parseState.children...)
+		parseA.appendDOMChildren(parseState.parent.ensureValue(), parseState.children...)
 	}
 	parseA.storeBatchChildren(parseState.children)
 }
@@ -1035,13 +1105,22 @@ func hasVoidHTMLElementTag(parseTag string) bool {
 	}
 }
 
+func recoverWrappedDOMCallbackPanic(parseSubject string) {
+	if parseRecovered := recover(); parseRecovered != nil {
+		if runtime.IsReportedPanic(parseRecovered) {
+			return
+		}
+		runtime.ContainPanic("dom", runtime.PanicPhaseAsync, parseSubject, parseRecovered)
+	}
+}
+
 func (parseA *WASMDOMAdapter) WrapFunction(parseFn interface{}) interface{} {
 	switch parseF := parseFn.(type) {
 	case func():
 		return js.FuncOf(func(parseThis js.Value, parseArgs []js.Value) interface{} {
 			runtime.BeginGlobalDiscreteWork()
 			defer runtime.EndGlobalDiscreteWork()
-			defer runtime.RecoverContainedPanic("dom", "wrapped callback")
+			defer recoverWrappedDOMCallbackPanic("wrapped callback")
 			parseF()
 			return nil
 		})
@@ -1049,7 +1128,7 @@ func (parseA *WASMDOMAdapter) WrapFunction(parseFn interface{}) interface{} {
 		return js.FuncOf(func(parseThis2 js.Value, parseArgs2 []js.Value) interface{} {
 			runtime.BeginGlobalDiscreteWork()
 			defer runtime.EndGlobalDiscreteWork()
-			defer runtime.RecoverContainedPanic("dom", "wrapped callback")
+			defer recoverWrappedDOMCallbackPanic("wrapped callback")
 			if len(parseArgs2) == 0 {
 				parseF("")
 				return nil
@@ -1071,7 +1150,7 @@ func (parseA *WASMDOMAdapter) WrapFunction(parseFn interface{}) interface{} {
 		return js.FuncOf(func(parseThis3 js.Value, parseArgs3 []js.Value) interface{} {
 			runtime.BeginGlobalDiscreteWork()
 			defer runtime.EndGlobalDiscreteWork()
-			defer runtime.RecoverContainedPanic("dom", "wrapped callback")
+			defer recoverWrappedDOMCallbackPanic("wrapped callback")
 			if len(parseArgs3) > 0 {
 				parseF(parseArgs3[0])
 			}
@@ -1081,7 +1160,7 @@ func (parseA *WASMDOMAdapter) WrapFunction(parseFn interface{}) interface{} {
 		return js.FuncOf(func(parseThis4 js.Value, parseArgs4 []js.Value) interface{} {
 			runtime.BeginGlobalDiscreteWork()
 			defer runtime.EndGlobalDiscreteWork()
-			defer runtime.RecoverContainedPanic("dom", "wrapped callback")
+			defer recoverWrappedDOMCallbackPanic("wrapped callback")
 			parseF()
 			return nil
 		})
@@ -1089,7 +1168,7 @@ func (parseA *WASMDOMAdapter) WrapFunction(parseFn interface{}) interface{} {
 		return js.FuncOf(func(parseThis5 js.Value, parseArgs5 []js.Value) interface{} {
 			runtime.BeginGlobalDiscreteWork()
 			defer runtime.EndGlobalDiscreteWork()
-			defer runtime.RecoverContainedPanic("dom", "wrapped callback")
+			defer recoverWrappedDOMCallbackPanic("wrapped callback")
 			if len(parseArgs5) > 0 {
 				parseF(parseArgs5[0])
 			}
@@ -1099,7 +1178,7 @@ func (parseA *WASMDOMAdapter) WrapFunction(parseFn interface{}) interface{} {
 		return js.FuncOf(func(parseThis6 js.Value, parseArgs6 []js.Value) interface{} {
 			runtime.BeginGlobalDiscreteWork()
 			defer runtime.EndGlobalDiscreteWork()
-			defer runtime.RecoverContainedPanic("dom", "wrapped callback")
+			defer recoverWrappedDOMCallbackPanic("wrapped callback")
 			if len(parseArgs6) > 0 {
 				parseF(runtime.NewGoEvent(parseArgs6[0]))
 			}
@@ -1109,7 +1188,7 @@ func (parseA *WASMDOMAdapter) WrapFunction(parseFn interface{}) interface{} {
 		return js.FuncOf(func(parseThis7 js.Value, parseArgs7 []js.Value) interface{} {
 			runtime.BeginGlobalDiscreteWork()
 			defer runtime.EndGlobalDiscreteWork()
-			defer runtime.RecoverContainedPanic("dom", "wrapped callback")
+			defer recoverWrappedDOMCallbackPanic("wrapped callback")
 			if len(parseArgs7) > 0 {
 				parseF(runtime.NewGoEvent(parseArgs7[0]))
 			}
@@ -1184,7 +1263,7 @@ func (parseA *WASMEventAdapter) CreateEventHandler(parseFn func(runtime.Event)) 
 	parseJsFn := js.FuncOf(func(parseThis js.Value, parseArgs []js.Value) interface{} {
 		runtime.BeginGlobalDiscreteWork()
 		defer runtime.EndGlobalDiscreteWork()
-		defer runtime.RecoverContainedPanic("dom", "event handler bridge")
+		defer recoverWrappedDOMCallbackPanic("event handler bridge")
 		if len(parseArgs) > 0 {
 			parseEvent := &wasmEvent{value: parseArgs[0]}
 			parseFn(parseEvent)
@@ -1208,7 +1287,7 @@ func (parseA *WASMEventAdapter) AddEventListener(parseNode runtime.DOMNode, pars
 	}
 	if parseWasmNode, parseOk := parseNode.(*WASMDOMNode); parseOk {
 		if parseWasmHandler, parseOk2 := parseHandler.(*wasmEventHandler); parseOk2 {
-			parseA.addEventListener.Call("call", parseWasmNode.value, parseEventType, parseWasmHandler.fn)
+			parseA.addEventListener.Call("call", parseWasmNode.ensureValue(), parseEventType, parseWasmHandler.fn)
 		}
 	}
 }
@@ -1219,7 +1298,7 @@ func (parseA *WASMEventAdapter) RemoveEventListener(parseNode runtime.DOMNode, p
 	}
 	if parseWasmNode, parseOk := parseNode.(*WASMDOMNode); parseOk {
 		if parseWasmHandler, parseOk2 := parseHandler.(*wasmEventHandler); parseOk2 {
-			parseA.removeEventListener.Call("call", parseWasmNode.value, parseEventType, parseWasmHandler.fn)
+			parseA.removeEventListener.Call("call", parseWasmNode.ensureValue(), parseEventType, parseWasmHandler.fn)
 		}
 	}
 }

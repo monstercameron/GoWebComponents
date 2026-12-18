@@ -23,7 +23,9 @@ package trace
 import (
 	"errors"
 	"fmt"
+	"iter"
 	"sort"
+	"uuid"
 )
 
 // Thread names which side of the boundary a span came from.
@@ -41,6 +43,12 @@ const (
 // CorrelationID ties together every span belonging to one logical operation,
 // across every thread it touches.
 type CorrelationID string
+
+// NewCorrelationID generates a time-sortable, globally unique cross-thread
+// correlation ID backed by UUIDv7.
+func NewCorrelationID() CorrelationID {
+	return CorrelationID(uuid.NewV7().String())
+}
 
 // SpanID identifies one span.
 type SpanID string
@@ -228,6 +236,22 @@ func (parseRecorder *Recorder) Spans() []Span {
 		parseCopy[parseIndex] = parseRecorder.spans[parseRecorder.slotOf(parseFirst+uint64(parseIndex))]
 	}
 	return parseCopy
+}
+
+// All yields resident spans from the ring buffer in oldest-to-newest order
+// without allocating a slice copy.
+func (r *Recorder) All() iter.Seq[Span] {
+	return func(yield func(Span) bool) {
+		if r == nil || r.count == 0 {
+			return
+		}
+		first := r.total - uint64(r.count)
+		for i := range r.count {
+			if !yield(r.spans[r.slotOf(first+uint64(i))]) {
+				return
+			}
+		}
+	}
 }
 
 // Dropped reports how many spans were evicted.

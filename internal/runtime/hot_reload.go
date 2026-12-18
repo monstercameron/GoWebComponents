@@ -841,7 +841,7 @@ func (parseRt *Runtime) renderFunctionComponent(parseFiber *Fiber) (*Element, bo
 	}
 
 	for parseAttempt := range 2 {
-		if parseAttempt == 0 && parseRestore == nil {
+		if parseAttempt == 0 && parseRestore == nil && parseRt.strictMode.Enabled {
 			parseRt.strictPreviewRender(parseFiber)
 		}
 		setCurrentFiberOwned(parseFiber, parseRt.renderPassOwnerID())
@@ -880,45 +880,8 @@ func (parseRt *Runtime) renderFunctionComponent(parseFiber *Fiber) (*Element, bo
 			parseFiber.effects = parseFiber.effects[:0]
 		}
 
-		var parseElement *Element
-		var isHandledPanic bool
-		var parseNextFromBoundary *Fiber
 		renderStart := commitTimingStart()
-		parseRt.activeRenderFiber = parseFiber
-		func() {
-			defer func() {
-				parseRt.activeRenderFiber = nil
-				SetCurrentFiber(nil)
-				if parseRecovered := recover(); parseRecovered != nil {
-					var isHandled bool
-					if parseSuspension, parseOk := AsSuspension(parseRecovered); parseOk {
-						parseNextFromBoundary, isHandled = parseRt.recoverAsyncBoundarySuspension(parseFiber.parent, parseSuspension)
-						if !isHandled {
-							panic(markUnhandledPanic(parseFiber, boundaryPhaseRender, parseRecovered))
-						}
-						isHandledPanic = true
-						return
-					}
-					if panicPhaseMayRecoverWithBoundary(PanicPhaseRender) {
-						parseNextFromBoundary, isHandled = parseRt.recoverBoundaryError(parseFiber.parent, parseRecovered, boundaryPhaseRender)
-					}
-					if !isHandled {
-						panic(markUnhandledPanic(parseFiber, boundaryPhaseRender, parseRecovered))
-					}
-					isHandledPanic = true
-				}
-			}()
-
-			if parseFn, parseOk := parseFiber.typeOf.(func() *Element); parseOk {
-				parseElement = parseFn()
-			} else if parseFn2, parseOk2 := parseFiber.typeOf.(func(map[string]any) *Element); parseOk2 {
-				parseElement = parseFn2(parseFiber.props)
-			} else if parseFn3, parseOk3 := parseFiber.typeOf.(func(Attrs) *Element); parseOk3 {
-				parseElement = parseFn3(Attrs(parseFiber.props))
-			} else if parseRendered, parseOk4 := renderComponentFiber(parseFiber); parseOk4 {
-				parseElement = parseRendered
-			}
-		}()
+		parseElement, isHandledPanic, parseNextFromBoundary := parseRt.invokeRenderComponentWithRecovery(parseFiber)
 		renderDurationNs := commitTimingSinceNs(renderStart)
 		parseFiber.setRenderDurationNs(renderDurationNs)
 
@@ -962,23 +925,14 @@ func (parseRt *Runtime) renderFunctionComponent(parseFiber *Fiber) (*Element, bo
 				parseFiber.hooks.signature = parseFiber.hooks.signature[:0]
 			}
 			setCurrentFiberOwned(parseFiber, parseRt.renderPassOwnerID())
-			parseRt.activeRenderFiber = parseFiber
-			func() {
-				defer SetCurrentFiber(nil)
-				defer func() { parseRt.activeRenderFiber = nil }()
-				switch parseFn := parseFiber.typeOf.(type) {
-				case func() *Element:
-					parseElement = parseFn()
-				case func(map[string]any) *Element:
-					parseElement = parseFn(parseFiber.props)
-				case func(Attrs) *Element:
-					parseElement = parseFn(Attrs(parseFiber.props))
-				case *ComponentType:
-					parseElement = parseFn.Render(parseFiber.props)
-				case *Element:
-					parseElement, _ = renderComponentFiber(parseFiber)
+			parseElement, isHandledPanic, parseNextFromBoundary = parseRt.invokeRenderComponentWithRecovery(parseFiber)
+			if isHandledPanic {
+				if parseFiber.effects != nil {
+					clear(parseFiber.effects)
+					parseFiber.effects = parseFiber.effects[:0]
 				}
-			}()
+				return nil, true, parseNextFromBoundary
+			}
 		}
 		if parseConverged {
 			parseFiber.effects = dedupRenderPhaseEffects(parseFiber.effects)
@@ -1004,12 +958,64 @@ func (parseRt *Runtime) renderFunctionComponent(parseFiber *Fiber) (*Element, bo
 			}
 			finishHookOrderRender(parseFiber.hooks)
 		}
-		parseRt.recordComponentRenderTrace(parseFiber, renderDurationNs)
-		parseRt.queuePendingEffectFiber(parseFiber)
+		if runtimeHotPathProfilingEnabled {
+			parseRt.recordComponentRenderTrace(parseFiber, renderDurationNs)
+		}
+		if len(parseFiber.effects) > 0 {
+			parseRt.queuePendingEffectFiber(parseFiber)
+		}
 		return parseElement, false, nil
 	}
 
 	return nil, false, nil
+}
+
+// invokeRenderComponentWithRecovery executes one component render pass with
+// suspension and error-boundary recovery so initial and convergence renders
+// share identical boundary semantics.
+func (parseRt *Runtime) invokeRenderComponentWithRecovery(parseFiber *Fiber) (*Element, bool, *Fiber) {
+	var parseElement *Element
+	var isHandledPanic bool
+	var parseNextFromBoundary *Fiber
+	parseRt.activeRenderFiber = parseFiber
+	func() {
+		defer func() {
+			parseRt.activeRenderFiber = nil
+			SetCurrentFiber(nil)
+			if parseRecovered := recover(); parseRecovered != nil {
+				var isHandled bool
+				if parseSuspension, parseOk := AsSuspension(parseRecovered); parseOk {
+					parseNextFromBoundary, isHandled = parseRt.recoverAsyncBoundarySuspension(parseFiber.parent, parseSuspension)
+					if !isHandled {
+						panic(markUnhandledPanic(parseFiber, boundaryPhaseRender, parseRecovered))
+					}
+					isHandledPanic = true
+					return
+				}
+				if panicPhaseMayRecoverWithBoundary(PanicPhaseRender) {
+					parseNextFromBoundary, isHandled = parseRt.recoverBoundaryError(parseFiber.parent, parseRecovered, boundaryPhaseRender)
+				}
+				if !isHandled {
+					panic(markUnhandledPanic(parseFiber, boundaryPhaseRender, parseRecovered))
+				}
+				isHandledPanic = true
+			}
+		}()
+
+		switch parseFn := parseFiber.typeOf.(type) {
+		case func() *Element:
+			parseElement = parseFn()
+		case func(map[string]any) *Element:
+			parseElement = parseFn(parseFiber.props)
+		case func(Attrs) *Element:
+			parseElement = parseFn(Attrs(parseFiber.props))
+		default:
+			if parseRendered, parseOk := renderComponentFiber(parseFiber); parseOk {
+				parseElement = parseRendered
+			}
+		}
+	}()
+	return parseElement, isHandledPanic, parseNextFromBoundary
 }
 
 // dedupRenderPhaseEffects collapses the effects accumulated across render-phase

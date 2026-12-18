@@ -165,9 +165,9 @@ func TestConcurrentPublishNoRaceAndAllDelivered(t *testing.T) {
 	const parseGoroutines = 8
 	const parsePerGoroutine = 50
 
-	var parseTotalReceived int64
+	var parseTotalReceived atomic.Int64
 	parseUnsub := Subscribe(parseTopic, func(_ int) {
-		atomic.AddInt64(&parseTotalReceived, 1)
+		parseTotalReceived.Add(1)
 	})
 	defer parseUnsub()
 
@@ -182,7 +182,7 @@ func TestConcurrentPublishNoRaceAndAllDelivered(t *testing.T) {
 	parseWG.Wait()
 
 	parseWant := int64(parseGoroutines * parsePerGoroutine)
-	parseGot := atomic.LoadInt64(&parseTotalReceived)
+	parseGot := parseTotalReceived.Load()
 	if parseGot != parseWant {
 		t.Fatalf("delivered %d values, want %d", parseGot, parseWant)
 	}
@@ -200,12 +200,12 @@ func TestSubscribePublishConcurrencyWindow(t *testing.T) {
 	var parseStart sync.WaitGroup
 	parseStart.Add(1)
 
-	var parseDelivered int64
+	var parseDelivered atomic.Int64
 	var parseWG sync.WaitGroup
 	for range parseSubscribers {
 		parseWG.Go(func() {
 			parseUnsub := Subscribe(parseTopic, func(_ int) {
-				atomic.AddInt64(&parseDelivered, 1)
+				parseDelivered.Add(1)
 			})
 			defer parseUnsub()
 			parseReady.Done()
@@ -227,7 +227,7 @@ func TestSubscribePublishConcurrencyWindow(t *testing.T) {
 	parseWG.Wait()
 
 	parseWant := int64(parseSubscribers * parsePublishes * 4)
-	if parseGot := atomic.LoadInt64(&parseDelivered); parseGot != parseWant {
+	if parseGot := parseDelivered.Load(); parseGot != parseWant {
 		t.Fatalf("delivered %d values, want %d", parseGot, parseWant)
 	}
 	if parseN := subscriberCount(parseTopic); parseN != 0 {
@@ -322,5 +322,63 @@ func TestTopicHandlePublish(t *testing.T) {
 
 	if len(parseReceived) != 2 || parseReceived[0] != "alpha" || parseReceived[1] != "beta" {
 		t.Fatalf("unexpected received values: %v", parseReceived)
+	}
+}
+
+func TestSetPanicHandlerReportsAndContainsSubscriberPanic(t *testing.T) {
+	topic := "test.panic.handler"
+	resetTopic(topic)
+	defer resetTopic(topic)
+
+	var reportedTopic string
+	var reportedValue any
+	SetPanicHandler(func(tp string, rec any) {
+		reportedTopic = tp
+		reportedValue = rec
+	})
+	defer SetPanicHandler(nil)
+
+	secondDelivered := false
+	unsub1 := Subscribe(topic, func(v string) {
+		panic("boom:" + v)
+	})
+	defer unsub1()
+	unsub2 := Subscribe(topic, func(v string) {
+		secondDelivered = true
+	})
+	defer unsub2()
+
+	Publish(topic, "evt")
+
+	if !secondDelivered {
+		t.Fatal("expected sibling subscriber to still receive event after panic")
+	}
+	if reportedTopic != topic || reportedValue != "boom:evt" {
+		t.Fatalf("unexpected panic report: topic=%q value=%v", reportedTopic, reportedValue)
+	}
+}
+
+func TestTopicsAndClearTopic(t *testing.T) {
+	topic := "test.clear.topic"
+	resetTopic(topic)
+	defer resetTopic(topic)
+
+	Publish(topic, "orphaned-replay")
+	found := false
+	for name := range AllTopics() {
+		if name == topic {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected AllTopics() to yield %q", topic)
+	}
+
+	ClearTopic(topic)
+	for name := range AllTopics() {
+		if name == topic {
+			t.Fatalf("expected ClearTopic to evict subscriber-less topic %q", topic)
+		}
 	}
 }

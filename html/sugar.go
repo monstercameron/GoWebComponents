@@ -2,10 +2,12 @@ package html
 
 import (
 	"fmt"
+	"iter"
 	"maps"
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,28 +19,54 @@ import (
 const reactiveTextGetterProp = "__gwc_reactive_text_getter"
 
 // Text creates a text node from a string-like value.
-func Text(parseContent any) ui.Node {
-	switch parseValue := parseContent.(type) {
+func Text(content any) ui.Node {
+	switch value := content.(type) {
 	case nil:
 		return nil
 	case ui.Node:
-		return parseValue
+		return value
 	case string:
-		return ui.Text(parseValue)
+		return ui.Text(value)
+	case bool:
+		return ui.Text(strconv.FormatBool(value))
+	case int:
+		return ui.Text(strconv.Itoa(value))
+	case int8:
+		return ui.Text(strconv.FormatInt(int64(value), 10))
+	case int16:
+		return ui.Text(strconv.FormatInt(int64(value), 10))
+	case int32:
+		return ui.Text(strconv.FormatInt(int64(value), 10))
+	case int64:
+		return ui.Text(strconv.FormatInt(value, 10))
+	case uint:
+		return ui.Text(strconv.FormatUint(uint64(value), 10))
+	case uint8:
+		return ui.Text(strconv.FormatUint(uint64(value), 10))
+	case uint16:
+		return ui.Text(strconv.FormatUint(uint64(value), 10))
+	case uint32:
+		return ui.Text(strconv.FormatUint(uint64(value), 10))
+	case uint64:
+		return ui.Text(strconv.FormatUint(value, 10))
+	case uintptr:
+		return ui.Text(strconv.FormatUint(uint64(value), 10))
+	case float32:
+		return ui.Text(strconv.FormatFloat(float64(value), 'g', -1, 32))
+	case float64:
+		return ui.Text(strconv.FormatFloat(value, 'g', -1, 64))
 	case fmt.Stringer:
-		return ui.Text(formatStringerText(parseValue))
+		return ui.Text(formatStringerText(value))
 	case func() string:
 		// v5 PA.2(a): the map literal is constructed here and has no other
 		// reference, so the caller-may-retain contract CreateElement's clone
 		// protects cannot apply. Owned skips a map allocation per reactive text
 		// node.
 		return runtime.CreateElementOwned(runtime.ReactiveTextNodeType, map[string]any{
-			reactiveTextGetterProp: parseValue,
+			reactiveTextGetterProp: value,
 		})
-	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, uintptr, float32, float64:
-		return ui.Text(fmt.Sprint(parseValue))
 	default:
-		return ui.Text(fmt.Sprint(parseValue))
+		return ui.Text(fmt.Sprint(value))
 	}
 }
 
@@ -159,28 +187,45 @@ func Map[T any](parseItems []T, render func(T) ui.Node) []ui.Node {
 	return parseNodes
 }
 
-// WithKey applies a reconciliation key to an existing node explicitly.
-func WithKey(parseNode ui.Node, parseKey any) ui.Node {
-	if parseNode == nil {
+// applyStringKey assigns a string key to node without boxing it into any when
+// the node uses the map-free fast lane.
+func applyStringKey(node ui.Node, key string) ui.Node {
+	if node == nil {
 		return nil
 	}
 	// Typed fast-lane nodes carry string keys on the dedicated field, keeping
 	// their map-free shape; other keys go through the legacy props map (with
 	// the host-prop view refreshed so the reconciler sees the mutation).
-	if parseKeyText, isKeyText := parseKey.(string); isKeyText && parseNode.Props == nil {
-		parseNode.Key = parseKeyText
-		return parseNode
+	if node.Props == nil {
+		node.Key = key
+		return node
 	}
-	runtime.EnsureElementProps(parseNode)
-	if parseNode.Props == nil {
-		parseNode.Props = make(map[string]any, 1)
+	return applyAnyKey(node, key)
+}
+
+// applyAnyKey writes an arbitrary reconciliation key into node's props map.
+func applyAnyKey(node ui.Node, key any) ui.Node {
+	runtime.EnsureElementProps(node)
+	if node.Props == nil {
+		node.Props = make(map[string]any, 1)
 	}
-	parseNode.Props["key"] = parseKey
+	node.Props["key"] = key
 	// The typed key field would otherwise shadow the map override during
 	// reconciliation.
-	parseNode.Key = ""
-	runtime.RefreshElementHostProps(parseNode)
-	return parseNode
+	node.Key = ""
+	runtime.RefreshElementHostProps(node)
+	return node
+}
+
+// WithKey applies a reconciliation key to an existing node explicitly.
+func WithKey(node ui.Node, key any) ui.Node {
+	if node == nil {
+		return nil
+	}
+	if keyText, isKeyText := key.(string); isKeyText {
+		return applyStringKey(node, keyText)
+	}
+	return applyAnyKey(node, key)
 }
 
 // MapKeyed renders a typed slice into keyed ui.Node values while preserving order.
@@ -204,12 +249,25 @@ type mapItemProps[T any] struct {
 	render func(T) ui.Node
 }
 
+var mapItemComponentCache sync.Map // map[reflect.Type]func(mapItemProps[T]) ui.Node
+
+// getMapItemComponent returns a cached ui.Typed constructor for mapItemComponent[T].
+func getMapItemComponent[T any]() func(mapItemProps[T]) ui.Node {
+	itemType := reflect.TypeFor[T]()
+	if cached, ok := mapItemComponentCache.Load(itemType); ok {
+		return cached.(func(mapItemProps[T]) ui.Node)
+	}
+	ctor := ui.Typed(mapItemComponent[T])
+	actual, _ := mapItemComponentCache.LoadOrStore(itemType, ctor)
+	return actual.(func(mapItemProps[T]) ui.Node)
+}
+
 // mapItemComponent is a single, stable component identity (per type T) that
 // renders one row. Because every row shares this identity and differs only by
 // props + key, the reconciler gives each row its OWN fiber with isolated,
 // position-stable hook storage.
-func mapItemComponent[T any](parseProps mapItemProps[T]) ui.Node {
-	return parseProps.render(parseProps.item)
+func mapItemComponent[T any](props mapItemProps[T]) ui.Node {
+	return props.render(props.item)
 }
 
 // MapKeyedComponent renders each item as its own keyed component (its own fiber),
@@ -222,16 +280,89 @@ func mapItemComponent[T any](parseProps mapItemProps[T]) ui.Node {
 //	    open := ui.UseState(false)                       // legal: own fiber
 //	    return Button(OnClick(func() { open.Set(!open.Get()) }), r.Name)
 //	})
-func MapKeyedComponent[T any](parseItems []T, parseKey func(T) any, render func(T) ui.Node) []ui.Node {
-	if len(parseItems) == 0 {
+func MapKeyedComponent[T any](items []T, key func(T) any, render func(T) ui.Node) []ui.Node {
+	if len(items) == 0 {
 		return nil
 	}
-	parseNodes := make([]ui.Node, 0, len(parseItems))
-	for _, parseItem := range parseItems {
-		parseElement := ui.CreateElement(mapItemComponent[T], mapItemProps[T]{item: parseItem, render: render})
-		parseNodes = append(parseNodes, WithKey(parseElement, parseKey(parseItem)))
+	buildRow := getMapItemComponent[T]()
+	nodes := make([]ui.Node, 0, len(items))
+	for _, item := range items {
+		element := buildRow(mapItemProps[T]{item: item, render: render})
+		nodes = append(nodes, WithKey(element, key(item)))
 	}
-	return parseNodes
+	return nodes
+}
+
+// MapSeq renders an iter.Seq into ui.Node values while preserving iteration order.
+func MapSeq[T any](seq iter.Seq[T], render func(T) ui.Node) []ui.Node {
+	if seq == nil {
+		return nil
+	}
+
+	defer runtime.BeginListRender()()
+	var nodes []ui.Node
+	for item := range seq {
+		if nodes == nil {
+			nodes = make([]ui.Node, 0, 8)
+		}
+		nodes = append(nodes, render(item))
+	}
+	return nodes
+}
+
+// MapKeyedSeq renders an iter.Seq into string-keyed ui.Node values while preserving order.
+func MapKeyedSeq[T any](seq iter.Seq[T], key func(T) string, render func(T) ui.Node) []ui.Node {
+	if seq == nil {
+		return nil
+	}
+
+	defer runtime.BeginListRender()()
+	var nodes []ui.Node
+	for item := range seq {
+		if nodes == nil {
+			nodes = make([]ui.Node, 0, 8)
+		}
+		nodes = append(nodes, applyStringKey(render(item), key(item)))
+	}
+	return nodes
+}
+
+// FlatMapSeq renders each item in an iter.Seq into zero or more nodes and flattens the results.
+func FlatMapSeq[T any](seq iter.Seq[T], render func(T) []ui.Node) []ui.Node {
+	if seq == nil {
+		return nil
+	}
+
+	var nodes []ui.Node
+	for item := range seq {
+		batch := render(item)
+		if len(batch) > 0 {
+			nodes = append(nodes, batch...)
+		}
+	}
+	if len(nodes) == 0 {
+		return nil
+	}
+	return nodes
+}
+
+// FilterMapSeq renders each item in an iter.Seq conditionally and preserves order for realized nodes.
+func FilterMapSeq[T any](seq iter.Seq[T], render func(T) (ui.Node, bool)) []ui.Node {
+	if seq == nil {
+		return nil
+	}
+
+	var nodes []ui.Node
+	for item := range seq {
+		node, ok := render(item)
+		if ok && node != nil {
+			if nodes == nil {
+				nodes = make([]ui.Node, 0, 8)
+			}
+			nodes = append(nodes, node)
+		}
+	}
+	return nodes
 }
 
 // FlatMap renders each item into zero or more nodes and flattens the results.
@@ -336,21 +467,98 @@ func Default(parseNode ui.Node) SwitchBranch {
 	return SwitchBranch{node: parseNode, isDefault: true}
 }
 
+// matchesSwitchValue compares a branch value to the target value, fast-pathing
+// comparable types without panicking on uncomparable dynamic values before
+// falling back to reflect.DeepEqual.
+func matchesSwitchValue(branchValue any, target any) bool {
+	if branchValue == nil || target == nil {
+		return branchValue == target
+	}
+	switch targetVal := target.(type) {
+	case string:
+		branchVal, ok := branchValue.(string)
+		return ok && branchVal == targetVal
+	case int:
+		branchVal, ok := branchValue.(int)
+		return ok && branchVal == targetVal
+	case bool:
+		branchVal, ok := branchValue.(bool)
+		return ok && branchVal == targetVal
+	case int64:
+		branchVal, ok := branchValue.(int64)
+		return ok && branchVal == targetVal
+	case float64:
+		branchVal, ok := branchValue.(float64)
+		return ok && branchVal == targetVal
+	case uint:
+		branchVal, ok := branchValue.(uint)
+		return ok && branchVal == targetVal
+	case uint64:
+		branchVal, ok := branchValue.(uint64)
+		return ok && branchVal == targetVal
+	case int32:
+		branchVal, ok := branchValue.(int32)
+		return ok && branchVal == targetVal
+	case uint32:
+		branchVal, ok := branchValue.(uint32)
+		return ok && branchVal == targetVal
+	case float32:
+		branchVal, ok := branchValue.(float32)
+		return ok && branchVal == targetVal
+	case int8:
+		branchVal, ok := branchValue.(int8)
+		return ok && branchVal == targetVal
+	case int16:
+		branchVal, ok := branchValue.(int16)
+		return ok && branchVal == targetVal
+	case uint8:
+		branchVal, ok := branchValue.(uint8)
+		return ok && branchVal == targetVal
+	case uint16:
+		branchVal, ok := branchValue.(uint16)
+		return ok && branchVal == targetVal
+	case uintptr:
+		branchVal, ok := branchValue.(uintptr)
+		return ok && branchVal == targetVal
+	}
+	branchType := reflect.TypeOf(branchValue)
+	targetType := reflect.TypeOf(target)
+	if branchType != targetType {
+		return false
+	}
+	branchRV := reflect.ValueOf(branchValue)
+	targetRV := reflect.ValueOf(target)
+	if branchRV.Comparable() && targetRV.Comparable() {
+		if branchValue == target {
+			return true
+		}
+		// Distinct pointers/structs containing pointers can still be DeepEqual;
+		// scalar kinds cannot.
+		switch targetType.Kind() {
+		case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+			reflect.Float32, reflect.Float64, reflect.Complex64, reflect.Complex128, reflect.String:
+			return false
+		}
+	}
+	return reflect.DeepEqual(branchValue, target)
+}
+
 // Switch selects the first matching branch and otherwise falls back to Default.
-func Switch(parseValue any, parseBranches ...SwitchBranch) ui.Node {
-	var parseFallback ui.Node
-	for _, parseBranch := range parseBranches {
-		if parseBranch.isDefault {
-			if parseFallback == nil {
-				parseFallback = parseBranch.node
+func Switch(value any, branches ...SwitchBranch) ui.Node {
+	var fallback ui.Node
+	for _, branch := range branches {
+		if branch.isDefault {
+			if fallback == nil {
+				fallback = branch.node
 			}
 			continue
 		}
-		if reflect.DeepEqual(parseBranch.value, parseValue) {
-			return parseBranch.node
+		if matchesSwitchValue(branch.value, value) {
+			return branch.node
 		}
 	}
-	return parseFallback
+	return fallback
 }
 
 // PropOption mutates Props through an explicit additive helper.
@@ -687,10 +895,40 @@ func Style(parseValues map[string]string) PropOption {
 	})
 }
 
+// setDataAttribute stores one data-* attribute into Props.DataAttr or
+// Props.DataAttrs without allocating a map when Props.Data is nil. When
+// Props.Data is already allocated, it writes directly to Props.Data so the map's
+// final-precedence rule preserves last-write-wins ordering.
+func setDataAttribute(props *Props, name string, value string) {
+	if name == "" || props.Data != nil {
+		if props.Data == nil {
+			props.Data = map[string]string{name: value}
+			return
+		}
+		props.Data[name] = value
+		return
+	}
+	if props.DataAttr.Name == "" {
+		props.DataAttr = DataAttribute{Name: name, Value: value}
+		return
+	}
+	for i := range props.DataAttrs {
+		if props.DataAttrs[i].Name == name {
+			props.DataAttrs[i].Value = value
+			return
+		}
+	}
+	if props.DataAttr.Name == name {
+		props.DataAttr.Value = value
+		return
+	}
+	props.DataAttrs = append(props.DataAttrs, DataAttribute{Name: name, Value: value})
+}
+
 // Data sets a single data-* attribute on the Props.
-func Data(parseName string, parseValue string) PropOption {
-	return optionFunc(func(parseProps *Props) {
-		parseProps.Data = mergeStringMap(parseProps.Data, map[string]string{parseName: parseValue})
+func Data(name string, value string) PropOption {
+	return optionFunc(func(props *Props) {
+		setDataAttribute(props, name, value)
 	})
 }
 
@@ -703,9 +941,13 @@ func Dataset(parseValues map[string]string) PropOption {
 }
 
 // Aria sets a single aria-* attribute on the Props.
-func Aria(parseName string, parseValue string) PropOption {
-	return optionFunc(func(parseProps *Props) {
-		parseProps.Aria = mergeStringMap(parseProps.Aria, map[string]string{parseName: parseValue})
+func Aria(name string, value string) PropOption {
+	return optionFunc(func(props *Props) {
+		if props.Aria == nil {
+			props.Aria = map[string]string{name: value}
+			return
+		}
+		props.Aria[name] = value
 	})
 }
 
@@ -738,12 +980,10 @@ func OnClick(parseCallback any) PropOption {
 }
 
 // OnClickParallel registers one local click handler and marks the node as a public parallel-region click slot.
-func OnClickParallel(parseSlotID string, parseCallback any) PropOption {
-	return optionFunc(func(parseProps *Props) {
-		parseProps.OnClick = toHandler(parseCallback)
-		parseProps.Data = mergeStringMap(parseProps.Data, map[string]string{
-			parallelRegionClickSlotDataKey: parseSlotID,
-		})
+func OnClickParallel(slotID string, callback any) PropOption {
+	return optionFunc(func(props *Props) {
+		props.OnClick = toHandler(callback)
+		setDataAttribute(props, parallelRegionClickSlotDataKey, slotID)
 	})
 }
 
@@ -1220,7 +1460,7 @@ func Range(parseCount int, render func(parseIndex int) ui.Node) []ui.Node {
 	}
 
 	parseNodes := make([]ui.Node, 0, parseCount)
-	for parseIndex := 0; parseIndex < parseCount; parseIndex++ {
+	for parseIndex := range parseCount {
 		parseNodes = append(parseNodes, render(parseIndex))
 	}
 	return parseNodes
@@ -1234,7 +1474,7 @@ func Repeat(parseCount int, parseNode ui.Node) []ui.Node {
 	}
 
 	parseNodes := make([]ui.Node, 0, parseCount)
-	for parseIndex := 0; parseIndex < parseCount; parseIndex++ {
+	for range parseCount {
 		parseNodes = append(parseNodes, parseNode)
 	}
 	return parseNodes

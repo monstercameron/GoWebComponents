@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	asynctest "github.com/monstercameron/GoWebComponents/v8/testkit/async"
 )
 
 // TestBuildCookieStringStripsAttributeInjection verifies Path, Domain and
@@ -40,47 +42,55 @@ func TestSetCookieRejectsNameThatSanitizesToEmpty(parseT *testing.T) {
 // request does not wait forever on a slot lost to a disposed worker once the
 // pool is draining.
 func TestWorkerPoolDrainDoesNotHangWhenWorkerDisposedMidDrain(parseT *testing.T) {
-	parseStarted := make(chan struct{})
-	parseRelease := make(chan struct{})
-	parsePool, parseErr := OpenWorkerPool(context.Background(), WorkerPoolOptions{
-		Size:       1,
-		QueueLimit: 1,
-		OpenWorker: func(context.Context) (Worker, error) {
-			return Worker{
-				request: func(context.Context, string, any, func(WorkerMessage, error)) (WorkerMessage, error) {
-					select {
-					case parseStarted <- struct{}{}:
-					default:
-					}
-					<-parseRelease
-					return WorkerMessage{}, wrapError("Worker.Request", "t", CodeDisposed, context.Canceled)
-				},
-				terminate: func() error { return nil },
-			}, nil
-		},
-	})
-	if parseErr != nil {
-		parseT.Fatal(parseErr)
-	}
-	parseDone := make(chan struct{}, 2)
-	for parseI := 0; parseI < 2; parseI++ {
-		go func() {
-			_, _ = parsePool.Request(context.Background(), "t", nil, nil)
-			parseDone <- struct{}{}
-		}()
-	}
-	<-parseStarted
-	time.Sleep(50 * time.Millisecond)
-	parseDrainErr := make(chan error, 1)
-	go func() { parseDrainErr <- parsePool.Drain(context.Background()) }()
-	time.Sleep(50 * time.Millisecond)
-	close(parseRelease)
-	select {
-	case parseDrainErr := <-parseDrainErr:
-		if parseDrainErr != nil {
-			parseT.Fatalf("Drain: %v", parseDrainErr)
+	asynctest.NoGoroutineLeaks(parseT)
+	asynctest.Bubble(parseT, func(s *asynctest.BubbleScope) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		pool, err := OpenWorkerPool(context.Background(), WorkerPoolOptions{
+			Size:       1,
+			QueueLimit: 1,
+			OpenWorker: func(context.Context) (Worker, error) {
+				return Worker{
+					request: func(context.Context, string, any, func(WorkerMessage, error)) (WorkerMessage, error) {
+						select {
+						case started <- struct{}{}:
+						default:
+						}
+						<-release
+						return WorkerMessage{}, wrapError("Worker.Request", "t", CodeDisposed, context.Canceled)
+					},
+					terminate: func() error { return nil },
+				}, nil
+			},
+		})
+		if err != nil {
+			s.T.Fatal(err)
 		}
-	case <-time.After(3 * time.Second):
-		parseT.Fatal("Drain hung: queued request never completed after worker disposal")
-	}
+		done := make(chan struct{}, 2)
+		for range 2 {
+			go func() {
+				_, _ = pool.Request(context.Background(), "t", nil, nil)
+				done <- struct{}{}
+			}()
+		}
+		<-started
+		// Wait until the second request is queued on the pool before starting Drain.
+		s.Wait()
+
+		drainErr := make(chan error, 1)
+		go func() { drainErr <- pool.Drain(context.Background()) }()
+		s.Wait()
+
+		close(release)
+		select {
+		case err := <-drainErr:
+			if err != nil {
+				s.T.Fatalf("Drain: %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			s.T.Fatal("Drain hung: queued request never completed after worker disposal")
+		}
+		<-done
+		<-done
+	})
 }

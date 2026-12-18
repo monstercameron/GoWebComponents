@@ -45,7 +45,7 @@ func TestNewEmitsCanonicalCSS(t *testing.T) {
 func TestDedupAcrossRepeatedCalls(t *testing.T) {
 	reset(t)
 	first := css.New(css.Bg(css.Slate900))
-	for i := 0; i < 50; i++ {
+	for range 50 {
 		again := css.New(css.Bg(css.Slate900))
 		if again != first {
 			t.Fatalf("repeated New should return the same class: %q != %q", again, first)

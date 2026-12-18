@@ -19,10 +19,10 @@ import (
 func TestFetchNativeCachedResourceDisposedHandleNoOps(parseT *testing.T) {
 	installFetchTestHookContext(parseT)
 
-	var parseLoads int32
+	var parseLoads atomic.Int32
 	parseResource := UseCachedResource("users", func(parseCtx context.Context) (string, error) {
 		_ = parseCtx
-		atomic.AddInt32(&parseLoads, 1)
+		parseLoads.Add(1)
 		return "server", nil
 	})
 	parseResource.Set("cached")
@@ -43,8 +43,8 @@ func TestFetchNativeCachedResourceDisposedHandleNoOps(parseT *testing.T) {
 	if parseState := parseResource.Get(); parseState.Ready || parseState.Value != "" || parseState.Stale {
 		parseT.Fatalf("expected disposed handle to stay inactive after mutations, got %+v", parseState)
 	}
-	if atomic.LoadInt32(&parseLoads) != 0 {
-		parseT.Fatalf("expected disposed handle reload to no-op, got %d loader calls", atomic.LoadInt32(&parseLoads))
+	if parseLoads.Load() != 0 {
+		parseT.Fatalf("expected disposed handle reload to no-op, got %d loader calls", parseLoads.Load())
 	}
 
 	runtime.SetCurrentFiber(&runtime.Fiber{})
@@ -68,9 +68,9 @@ func TestFetchNativeCachedResourceSetCancelsInflightLoad(parseT *testing.T) {
 		installFetchTestHookContext(parseT)
 
 		parseRelease := make(chan struct{})
-		var parseLoads int32
+		var parseLoads atomic.Int32
 		parseResource := UseCachedResource("profile", func(parseCtx context.Context) (string, error) {
-			atomic.AddInt32(&parseLoads, 1)
+			parseLoads.Add(1)
 			select {
 			case <-parseCtx.Done():
 				return "", parseCtx.Err()
@@ -88,7 +88,7 @@ func TestFetchNativeCachedResourceSetCancelsInflightLoad(parseT *testing.T) {
 		parseResource.Update(func(parsePrev string) string { return parsePrev + "-v2" })
 		close(parseRelease)
 		waitFetchTestCondition(parseT, 2*time.Second, func() bool {
-			return atomic.LoadInt32(&parseLoads) == 1
+			return parseLoads.Load() == 1
 		})
 
 		waitFetchTestCondition(parseT, 2*time.Second, func() bool {
@@ -99,8 +99,8 @@ func TestFetchNativeCachedResourceSetCancelsInflightLoad(parseT *testing.T) {
 		if parseState.Value != "optimistic-v2" || parseState.Error != nil || parseState.Stale {
 			parseT.Fatalf("expected optimistic value to survive canceled load, got %+v", parseState)
 		}
-		if atomic.LoadInt32(&parseLoads) != 1 {
-			parseT.Fatalf("expected exactly one loader call, got %d", atomic.LoadInt32(&parseLoads))
+		if parseLoads.Load() != 1 {
+			parseT.Fatalf("expected exactly one loader call, got %d", parseLoads.Load())
 		}
 	})
 }
@@ -214,10 +214,10 @@ func TestFetchNativeCacheHelperBranches(parseT *testing.T) {
 func TestFetchNativeLoadCachedBranches(parseT *testing.T) {
 	installFetchTestHookContext(parseT)
 
-	var parseLoads int32
+	var parseLoads atomic.Int32
 	parseValue, parseErr := LoadCached(context.Background(), "article", func(parseCtx context.Context) (string, error) {
 		_ = parseCtx
-		atomic.AddInt32(&parseLoads, 1)
+		parseLoads.Add(1)
 		return "loaded", nil
 	})
 	if parseErr != nil || parseValue != "loaded" {
@@ -225,11 +225,11 @@ func TestFetchNativeLoadCachedBranches(parseT *testing.T) {
 	}
 	parseValue, parseErr = LoadCached(context.Background(), "article", func(parseCtx context.Context) (string, error) {
 		_ = parseCtx
-		atomic.AddInt32(&parseLoads, 1)
+		parseLoads.Add(1)
 		return "unexpected", nil
 	})
-	if parseErr != nil || parseValue != "loaded" || atomic.LoadInt32(&parseLoads) != 1 {
-		parseT.Fatalf("expected ready LoadCached to reuse cached data, value=%q err=%v loads=%d", parseValue, parseErr, atomic.LoadInt32(&parseLoads))
+	if parseErr != nil || parseValue != "loaded" || parseLoads.Load() != 1 {
+		parseT.Fatalf("expected ready LoadCached to reuse cached data, value=%q err=%v loads=%d", parseValue, parseErr, parseLoads.Load())
 	}
 
 	if _, parseErr2 := LoadCached(context.Background(), "broken", func(parseCtx context.Context) (string, error) {
@@ -274,7 +274,7 @@ func TestFetchNativeCachedResourceFailingLoaderNoRetryStorm(parseT *testing.T) {
 	synctest.Test(parseT, func(parseT *testing.T) {
 		installFetchTestHookContext(parseT)
 
-		var parseLoads int32
+		var parseLoads atomic.Int32
 		parseKey := "failing-resource"
 		parseEntry := getCachedResourceEntry(parseKey)
 		configureCachedResourceEntry[string](parseKey, parseEntry, CacheOptions{})
@@ -283,7 +283,7 @@ func TestFetchNativeCachedResourceFailingLoaderNoRetryStorm(parseT *testing.T) {
 		// let it complete with an error.
 		parseWaiters, parseStarted := startCachedLoad(parseKey, parseEntry, func(parseCtx context.Context) (any, error) {
 			_ = parseCtx
-			atomic.AddInt32(&parseLoads, 1)
+			parseLoads.Add(1)
 			return nil, fmt.Errorf("load error")
 		}, false, nil)
 		if !parseStarted {
@@ -318,14 +318,14 @@ func TestFetchNativeCachedResourceFailingLoaderNoRetryStorm(parseT *testing.T) {
 		// A second startCachedLoad call (not forced) must be a no-op.
 		_, parseStarted2 := startCachedLoad(parseKey, parseEntry, func(parseCtx context.Context) (any, error) {
 			_ = parseCtx
-			atomic.AddInt32(&parseLoads, 1)
+			parseLoads.Add(1)
 			return nil, fmt.Errorf("should not run")
 		}, false, nil)
 		if parseStarted2 {
 			parseT.Fatal("startCachedLoad must not start a second load after a failed non-stale non-invalidated load")
 		}
-		if atomic.LoadInt32(&parseLoads) != 1 {
-			parseT.Fatalf("expected exactly one loader invocation, got %d", atomic.LoadInt32(&parseLoads))
+		if parseLoads.Load() != 1 {
+			parseT.Fatalf("expected exactly one loader invocation, got %d", parseLoads.Load())
 		}
 	})
 }
@@ -442,4 +442,3 @@ func TestDisposeReleasesTheCacheKeysAtom(parseT *testing.T) {
 		parseT.Error("disposing a cached resource left its atom in the registry — the key leaks for the session")
 	}
 }
-

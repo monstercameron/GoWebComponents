@@ -2,7 +2,6 @@ package css
 
 import (
 	"fmt"
-	"hash/fnv"
 	"sort"
 	"strconv"
 	"sync"
@@ -176,22 +175,28 @@ func hashClass(parseCanonical string) string {
 	return classPrefix + shortHash(parseCanonical)
 }
 
+// hashStringFNV64a computes the 64-bit FNV-1a hash of text without allocating a byte slice.
+func hashStringFNV64a(text string) uint64 {
+	h := fnvOffset1
+	for i := 0; i < len(text); i++ {
+		h ^= uint64(text[i])
+		h *= fnvPrime1
+	}
+	return h
+}
+
 // shortHash is a 64-bit FNV-1a hash rendered in base-36 — short, URL/class-safe,
 // and deterministic across runs and platforms.
-func shortHash(parseText string) string {
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(parseText))
-	return strconv.FormatUint(h.Sum64(), 36)
+func shortHash(text string) string {
+	return strconv.FormatUint(hashStringFNV64a(text), 36)
 }
 
 // cssContentFingerprint is a 64-bit content hash of emitted CSS, used only to
 // detect a class-name hash collision (same class, different CSS). It is a
 // separate hash from the class name, so a false collision report would require
 // BOTH the class hash AND this fingerprint to collide — effectively impossible.
-func cssContentFingerprint(parseCSS string) uint64 {
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(parseCSS))
-	return h.Sum64()
+func cssContentFingerprint(cssText string) uint64 {
+	return hashStringFNV64a(cssText)
 }
 
 // reportClassHashCollision warns (once-loud, fail-visible) that two distinct

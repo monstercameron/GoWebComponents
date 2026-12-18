@@ -287,9 +287,9 @@ func TestBenchSuiteSmokeNativeLane(parseT *testing.T) {
 		parseT.Skip("smoke test runs go test -bench")
 	}
 	parseRoot := parseT.TempDir()
-	_ = os.WriteFile(filepath.Join(parseRoot, "go.mod"), []byte("module smoke\n\ngo 1.21\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(parseRoot, "go.mod"), []byte("module smoke\n\ngo 1.24\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(parseRoot, "s.go"), []byte("package smoke\n"), 0o644)
-	_ = os.WriteFile(filepath.Join(parseRoot, "s_test.go"), []byte("package smoke\n\nimport \"testing\"\n\nfunc BenchmarkSmoke(b *testing.B) {\n\tfor i := 0; i < b.N; i++ {\n\t}\n}\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(parseRoot, "s_test.go"), []byte("package smoke\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc BenchmarkSmoke(b *testing.B) {\n\tfor b.Loop() {\n\t\ttime.Sleep(time.Microsecond)\n\t}\n}\n"), 0o644)
 	parseOut := filepath.Join(parseRoot, "out", "suite.json")
 	parseErr := launcher{}.runBenchmarkSuite([]string{"-root", parseRoot, "-lane", "native", "-count", "2", "-benchtime", "1x", "-warmup", "0", "-out", parseOut})
 	if parseErr != nil {

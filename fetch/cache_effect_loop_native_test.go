@@ -56,17 +56,17 @@ func TestFetchNativeCachedResourceFailedRevalidationDoesNotLoop(parseT *testing.
 		configureCachedResourceEntry[string](parseKey, parseEntry, CacheOptions{})
 		setCachedValue(parseKey, "good")
 
-		var parseLoads int32
+		var parseLoads atomic.Int32
 		parseLoader := func(parseCtx context.Context) (any, error) {
 			_ = parseCtx
-			atomic.AddInt32(&parseLoads, 1)
+			parseLoads.Add(1)
 			return nil, errors.New("revalidation failed")
 		}
 
 		InvalidateResource(parseKey)
 		driveCachedEffectUntilQuiet(parseKey, parseEntry, parseLoader, 50)
 
-		if parseCount := atomic.LoadInt32(&parseLoads); parseCount > 2 {
+		if parseCount := parseLoads.Load(); parseCount > 2 {
 			parseT.Fatalf("failed revalidation retried %d times; want a bounded count (<=2)", parseCount)
 		}
 		parseSnap := currentCachedSnapshot(parseKey)
@@ -75,10 +75,10 @@ func TestFetchNativeCachedResourceFailedRevalidationDoesNotLoop(parseT *testing.
 		}
 
 		// A fresh Invalidate must still trigger exactly one more attempt.
-		parseBefore := atomic.LoadInt32(&parseLoads)
+		parseBefore := parseLoads.Load()
 		InvalidateResource(parseKey)
 		driveCachedEffectUntilQuiet(parseKey, parseEntry, parseLoader, 50)
-		if parseGot := atomic.LoadInt32(&parseLoads) - parseBefore; parseGot != 1 {
+		if parseGot := parseLoads.Load() - parseBefore; parseGot != 1 {
 			parseT.Fatalf("expected one retry after a new Invalidate, got %d", parseGot)
 		}
 	})
@@ -91,11 +91,11 @@ func TestFetchNativeInfiniteQueryMountedLoadNextKeepsAppendedPage(parseT *testin
 	synctest.Test(parseT, func(parseT *testing.T) {
 		installFetchTestHookContext(parseT)
 
-		var parseFirstLoads int32
+		var parseFirstLoads atomic.Int32
 		parsePageLoader := func(parseCtx context.Context, parseRequest QueryPageRequest[int]) (QueryPage[string, int], error) {
 			_ = parseCtx
 			if parseRequest.PageIndex == 0 {
-				atomic.AddInt32(&parseFirstLoads, 1)
+				parseFirstLoads.Add(1)
 			}
 			time.Sleep(10 * time.Millisecond)
 			return QueryPage[string, int]{
@@ -125,9 +125,9 @@ func TestFetchNativeInfiniteQueryMountedLoadNextKeepsAppendedPage(parseT *testin
 
 		parseState := parseQuery.Get()
 		if len(parseState.Pages) != 2 || len(parseState.Items) != 2 || parseState.Items[1] != "page-1" {
-			parseT.Fatalf("LoadNext page was discarded: pages=%d items=%v firstPageLoads=%d", len(parseState.Pages), parseState.Items, atomic.LoadInt32(&parseFirstLoads))
+			parseT.Fatalf("LoadNext page was discarded: pages=%d items=%v firstPageLoads=%d", len(parseState.Pages), parseState.Items, parseFirstLoads.Load())
 		}
-		if parseCount := atomic.LoadInt32(&parseFirstLoads); parseCount != 1 {
+		if parseCount := parseFirstLoads.Load(); parseCount != 1 {
 			parseT.Fatalf("LoadNext triggered %d first-page loads; want 1", parseCount)
 		}
 	})

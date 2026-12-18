@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+
+	asynctest "github.com/monstercameron/GoWebComponents/v8/testkit/async"
 )
 
 // TestHostConcurrentRegisterAndDispatchNoDeadlock exercises Register (which holds
@@ -13,38 +15,35 @@ import (
 // this platform, so correctness w.r.t. data races is by construction — all mutable
 // Host state is guarded by stateMu and no lock is held across a plugin callback.)
 func TestHostConcurrentRegisterAndDispatchNoDeadlock(parseT *testing.T) {
-	parseHost := NewHost(HostOptions{Capabilities: []Capability{CapabilityRouter, CapabilityAsyncData}})
-	var parseWg sync.WaitGroup
+	asynctest.NoGoroutineLeaks(parseT)
+	host := NewHost(HostOptions{Capabilities: []Capability{CapabilityRouter, CapabilityAsyncData}})
+	var wg sync.WaitGroup
 
-	parseWg.Add(1)
-	go func() {
-		defer parseWg.Done()
-		for parseI := 0; parseI < 50; parseI++ {
-			_ = parseHost.Register(Define(Manifest{
-				ID:       fmt.Sprintf("p%d", parseI),
+	wg.Go(func() {
+		for i := 0; i < 50; i++ {
+			_ = host.Register(Define(Manifest{
+				ID:       fmt.Sprintf("p%d", i),
 				Version:  "1.0.0",
 				Tier:     TierExperimental,
 				Requires: []Capability{CapabilityRouter, CapabilityAsyncData},
-			}, func(parseHost2 *Host) (CleanupFunc, error) {
-				_ = parseHost2.AddRouteGuard(func(RouteRequest) GuardDecision { return GuardDecision{} })
-				_ = parseHost2.AddCacheKeyDecorator(func(parseK string) string { return parseK })
+			}, func(innerHost *Host) (CleanupFunc, error) {
+				_ = innerHost.AddRouteGuard(func(RouteRequest) GuardDecision { return GuardDecision{} })
+				_ = innerHost.AddCacheKeyDecorator(func(key string) string { return key })
 				return nil, nil
 			}))
 		}
-	}()
+	})
 
-	for parseD := 0; parseD < 4; parseD++ {
-		parseWg.Add(1)
-		go func() {
-			defer parseWg.Done()
-			for parseI := 0; parseI < 200; parseI++ {
-				_ = parseHost.EvaluateRoute(RouteRequest{Path: "/x"})
-				_ = parseHost.DecorateCacheKey("k")
-				parseHost.NotifyNavigation(NavigationEvent{Path: "/x"})
-				_ = parseHost.Plugins()
+	for range 4 {
+		wg.Go(func() {
+			for range 200 {
+				_ = host.EvaluateRoute(RouteRequest{Path: "/x"})
+				_ = host.DecorateCacheKey("k")
+				host.NotifyNavigation(NavigationEvent{Path: "/x"})
+				_ = host.Plugins()
 			}
-		}()
+		})
 	}
 
-	parseWg.Wait()
+	wg.Wait()
 }

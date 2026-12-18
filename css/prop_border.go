@@ -26,16 +26,18 @@ func BorderLeft(width Length, c Color) Rule   { return decl("border-left", solid
 // BorderX / BorderY set the horizontal / vertical border pairs as longhands, the
 // same shape as PaddingX / MarginY.
 func BorderX(width Length, c Color) Rule {
-	return Rule{decls: []declaration{
-		{"border-left", solidLine(width, c)},
-		{"border-right", solidLine(width, c)},
-	}}
+	line := solidLine(width, c)
+	return buildDeclsRule(
+		declaration{"border-left", line},
+		declaration{"border-right", line},
+	)
 }
 func BorderY(width Length, c Color) Rule {
-	return Rule{decls: []declaration{
-		{"border-top", solidLine(width, c)},
-		{"border-bottom", solidLine(width, c)},
-	}}
+	line := solidLine(width, c)
+	return buildDeclsRule(
+		declaration{"border-top", line},
+		declaration{"border-bottom", line},
+	)
 }
 
 // solidLine builds the `<width> solid <color>` border/outline value shared by
@@ -88,28 +90,28 @@ func OutlineStyle(s LineStyle) Rule { return decl("outline-style", string(s)) }
 // RoundedTop / RoundedBottom / RoundedLeft / RoundedRight round one edge's pair of
 // corners — the "tab" and "card stub" shapes, which Rounded (all four) cannot express.
 func RoundedTop(v Length) Rule {
-	return Rule{decls: []declaration{
-		{"border-top-left-radius", string(v)},
-		{"border-top-right-radius", string(v)},
-	}}
+	return buildDeclsRule(
+		declaration{"border-top-left-radius", string(v)},
+		declaration{"border-top-right-radius", string(v)},
+	)
 }
 func RoundedBottom(v Length) Rule {
-	return Rule{decls: []declaration{
-		{"border-bottom-left-radius", string(v)},
-		{"border-bottom-right-radius", string(v)},
-	}}
+	return buildDeclsRule(
+		declaration{"border-bottom-left-radius", string(v)},
+		declaration{"border-bottom-right-radius", string(v)},
+	)
 }
 func RoundedLeft(v Length) Rule {
-	return Rule{decls: []declaration{
-		{"border-top-left-radius", string(v)},
-		{"border-bottom-left-radius", string(v)},
-	}}
+	return buildDeclsRule(
+		declaration{"border-top-left-radius", string(v)},
+		declaration{"border-bottom-left-radius", string(v)},
+	)
 }
 func RoundedRight(v Length) Rule {
-	return Rule{decls: []declaration{
-		{"border-top-right-radius", string(v)},
-		{"border-bottom-right-radius", string(v)},
-	}}
+	return buildDeclsRule(
+		declaration{"border-top-right-radius", string(v)},
+		declaration{"border-bottom-right-radius", string(v)},
+	)
 }
 
 // --- tables --------------------------------------------------------------------

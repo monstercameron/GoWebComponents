@@ -8,13 +8,22 @@ import (
 	"fmt"
 )
 
-// writeStructuredContext writes one JSON-encoded structured log record to stdout.
+// writeStructuredContext writes one JSON-encoded structured log record to active sinks or stdout.
 func writeStructuredContext(parseLogContext context.Context, parseLogLevel, parseLogScope, parseLogMessage string, parseLogFields map[string]any) {
-	parseRecord := buildLogRecord(parseLogContext, parseLogLevel, parseLogScope, parseLogMessage, parseLogFields)
-	parseEncodedRecord, parseErr := json.Marshal(parseRecord)
-	if parseErr != nil {
-		fmt.Printf("{\"level\":\"error\",\"message\":\"logging marshal failed\",\"error\":%q}\n", parseErr.Error())
+	if emitToActiveSink(parseLogContext, parseLogLevel, parseLogScope, parseLogMessage, parseLogFields) {
 		return
 	}
-	fmt.Println(string(parseEncodedRecord))
+	parseRecord := buildLogRecord(parseLogContext, parseLogLevel, parseLogScope, parseLogMessage, parseLogFields)
+	emitDefaultStructuredRecord(parseRecord, parseLogLevel, parseLogMessage)
+}
+
+func emitDefaultStructuredRecord(record map[string]any, logLevel, logMessage string) {
+	_ = logLevel
+	_ = logMessage
+	encodedRecord, err := json.Marshal(record)
+	if err != nil {
+		fmt.Printf("{\"level\":\"error\",\"message\":\"logging marshal failed\",\"error\":%q}\n", err.Error())
+		return
+	}
+	fmt.Println(string(encodedRecord))
 }

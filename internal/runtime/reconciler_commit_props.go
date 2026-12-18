@@ -137,6 +137,38 @@ func (parseRt *Runtime) updateCompactHostAttrs(parseDom DOMNode, parseOldAttrs, 
 	if hostAttrsEqual(parseOldAttrs, parseNewAttrs) {
 		return false
 	}
+	// Compact host attributes are emitted in deterministic canonical order
+	// (id, class, rare attrs, sorted data-*, sorted aria-*). When both slices
+	// have matching positional names, diff in one O(N) pass with no nested
+	// containment scans.
+	parseOldLen := len(parseOldAttrs)
+	parseNewLen := len(parseNewAttrs)
+	if parseOldLen == parseNewLen {
+		isSameNames := true
+		for parseI := 0; parseI < parseNewLen; parseI++ {
+			if parseOldAttrs[parseI].Name != parseNewAttrs[parseI].Name {
+				isSameNames = false
+				break
+			}
+		}
+		if isSameNames {
+			isChanged := false
+			for parseI := 0; parseI < parseNewLen; parseI++ {
+				if parseOldAttrs[parseI].Value != parseNewAttrs[parseI].Value {
+					parseRt.domAdapter.SetAttribute(parseDom, parseNewAttrs[parseI].Name, parseNewAttrs[parseI].Value)
+					isChanged = true
+				}
+			}
+			return isChanged
+		}
+	}
+	if parseOldLen == 1 && parseNewLen == 2 && parseOldAttrs[0].Name == parseNewAttrs[0].Name {
+		if parseOldAttrs[0].Value != parseNewAttrs[0].Value {
+			parseRt.domAdapter.SetAttribute(parseDom, parseNewAttrs[0].Name, parseNewAttrs[0].Value)
+		}
+		parseRt.domAdapter.SetAttribute(parseDom, parseNewAttrs[1].Name, parseNewAttrs[1].Value)
+		return true
+	}
 	isChanged := false
 	for _, parseNew := range parseNewAttrs {
 		parseOldValue, hasOld := lookupHostAttr(parseOldAttrs, parseNew.Name)

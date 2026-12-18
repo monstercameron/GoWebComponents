@@ -6,8 +6,8 @@ import (
 	"html"
 	"strings"
 
-	"github.com/fxamacker/cbor/v2"
 	"github.com/monstercameron/GoWebComponents/v8/internal/errcode"
+	"github.com/monstercameron/GoWebComponents/v8/internal/jsoncodec"
 )
 
 const DefaultBootstrapScriptID = "__GWC_BOOTSTRAP__"
@@ -65,17 +65,18 @@ type SSRScriptOptions struct {
 	Nonce string
 }
 
+// marshalInlineScriptJSON encodes a value as inline-<script>-safe JSON bytes without intermediate string conversions.
+func marshalInlineScriptJSON(value any) ([]byte, error) {
+	return jsoncodec.MarshalInlineScriptV1Compat(value)
+}
+
 // marshalSSRBootstrapJSON is a core package helper.
 func marshalSSRBootstrapJSON(parsePayload SSRBootstrap) ([]byte, error) {
 	parsePayload, parseErr := normalizeSSRBootstrap(parsePayload)
 	if parseErr != nil {
 		return nil, parseErr
 	}
-	parseJsonData, parseErr := json.Marshal(parsePayload)
-	if parseErr != nil {
-		return nil, parseErr
-	}
-	return []byte(escapeJSONForInlineScript(string(parseJsonData))), nil
+	return marshalInlineScriptJSON(&parsePayload)
 }
 
 // MarshalSSRBootstrap serializes a bootstrap payload to safe inline JSON.
@@ -109,7 +110,7 @@ func marshalSSRBootstrapBinary(parsePayload SSRBootstrap) ([]byte, error) {
 	if parseErr != nil {
 		return nil, parseErr
 	}
-	return cbor.Marshal(parsePayload)
+	return marshalSSRCBOR(parsePayload)
 }
 
 // MarshalSSRBootstrapBinary serializes a bootstrap payload to CBOR.
@@ -131,7 +132,7 @@ func UnmarshalSSRBootstrapBinary(parseData []byte) (SSRBootstrap, error) {
 	}
 
 	var parsePayload SSRBootstrap
-	if parseErr := cbor.Unmarshal(parseData, &parsePayload); parseErr != nil {
+	if parseErr := unmarshalSSRCBOR(parseData, &parsePayload); parseErr != nil {
 		return SSRBootstrap{}, parseErr
 	}
 	return normalizeSSRBootstrap(parsePayload)
@@ -203,18 +204,17 @@ func RenderBootstrapReferenceScriptWithOptions(parseRef SSRBootstrapReference, p
 	if parseErr != nil {
 		return "", parseErr
 	}
-	parseEncoded, parseErr := json.Marshal(parseRef)
+	parseSafeJSON, parseErr := marshalInlineScriptJSON(&parseRef)
 	if parseErr != nil {
 		return "", parseErr
 	}
-	parseSafeJSON := escapeJSONForInlineScript(string(parseEncoded))
 
 	parseId := parseScriptID
 	if parseId == "" {
 		parseId = DefaultBootstrapReferenceScriptID
 	}
 
-	return `<script id="` + html.EscapeString(parseId) + `" type="application/json" data-gwc-bootstrap-ref="true"` + renderSSRScriptNonceAttr(parseScriptOptions.Nonce) + `>` + parseSafeJSON + `</script>`, nil
+	return `<script id="` + html.EscapeString(parseId) + `" type="application/json" data-gwc-bootstrap-ref="true"` + renderSSRScriptNonceAttr(parseScriptOptions.Nonce) + `>` + string(parseSafeJSON) + `</script>`, nil
 }
 
 // UnmarshalSSRBootstrapReference deserializes a bootstrap reference payload.

@@ -22,6 +22,8 @@
 // the projection.
 package delta
 
+import "slices"
+
 import "fmt"
 
 // Key identifies one row within a projection.
@@ -276,8 +278,8 @@ func (parseEngine *Engine) Apply(parseChanges []Change) ([]Op, error) {
 		parseUndoCount++
 	}
 	rollback := func() {
-		for parseIndex := len(parseRestUndo) - 1; parseIndex >= 0; parseIndex-- {
-			parseEngine.rollbackApplyStep(parseRestUndo[parseIndex])
+		for _, p := range slices.Backward(parseRestUndo) {
+			parseEngine.rollbackApplyStep(p)
 		}
 		if parseUndoCount > 0 {
 			parseEngine.rollbackApplyStep(parseFirstUndo)

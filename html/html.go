@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 
 	"github.com/monstercameron/GoWebComponents/v8/internal/runtime"
 	"github.com/monstercameron/GoWebComponents/v8/ui"
@@ -211,13 +212,19 @@ const parallelRegionClickSlotDataKey = "gwc-parallel-click-slot"
 
 // Tag creates a node for an arbitrary HTML tag name.
 func Tag(parseName string, parseProps Props, parseChildren ...ui.Node) ui.Node {
+	return tagPtr(parseName, &parseProps, parseChildren...)
+}
+
+// tagPtr builds an element from a pointer to Props so wrapper constructors
+// (Div, Span, P, etc.) avoid copying the ~1 KB Props struct a second time.
+func tagPtr(parseName string, parseProps *Props, parseChildren ...ui.Node) ui.Node {
 	// The event scan runs exactly once per element; both the compact
 	// disqualification check and the map-lane fallback consume it.
 	var parseEvents []eventProp
-	if hasRuntimeEvents(&parseProps) {
-		parseEvents = runtimeEventProps(&parseProps)
+	if hasRuntimeEvents(parseProps) {
+		parseEvents = runtimeEventProps(parseProps)
 	}
-	if parseKey, parseAttrs, isCompact := toRuntimeCompactProps(&parseProps, parseEvents); isCompact {
+	if parseKey, parseAttrs, isCompact := toRuntimeCompactProps(parseProps, parseEvents); isCompact {
 		if len(parseEvents) != 0 {
 			if isCompactSpecialPropsEnabled {
 				parseSpecialProps := runtimeEventPropsMap(parseEvents)
@@ -243,9 +250,9 @@ func Tag(parseName string, parseProps Props, parseChildren ...ui.Node) ui.Node {
 		}
 	}
 	if parseProps.Text != "" && len(parseChildren) == 0 {
-		return runtime.CreateHostElementOwned(parseName, toRuntimePropsWithEvents(&parseProps, parseEvents), any(Text(parseProps.Text)))
+		return runtime.CreateHostElementOwned(parseName, toRuntimePropsWithEvents(parseProps, parseEvents), any(Text(parseProps.Text)))
 	}
-	return runtime.CreateHostElementOwned(parseName, toRuntimePropsWithEvents(&parseProps, parseEvents), toInterfaces(parseChildren)...)
+	return runtime.CreateHostElementOwned(parseName, toRuntimePropsWithEvents(parseProps, parseEvents), toInterfaces(parseChildren)...)
 }
 
 // Link creates a typed link element.
@@ -319,142 +326,142 @@ func Fragment(parseChildren ...ui.Node) ui.Node {
 
 // A creates an anchor element.
 func A(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("a", parseProps, parseChildren...)
+	return tagPtr("a", &parseProps, parseChildren...)
 }
 
 // Article creates an article element.
 func Article(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("article", parseProps, parseChildren...)
+	return tagPtr("article", &parseProps, parseChildren...)
 }
 
 // Aside creates an aside element.
 func Aside(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("aside", parseProps, parseChildren...)
+	return tagPtr("aside", &parseProps, parseChildren...)
 }
 
 // Blockquote creates a blockquote element.
 func Blockquote(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("blockquote", parseProps, parseChildren...)
+	return tagPtr("blockquote", &parseProps, parseChildren...)
 }
 
 // Br creates a br line-break element.
 func Br(parseProps Props) ui.Node {
-	return Tag("br", parseProps)
+	return tagPtr("br", &parseProps)
 }
 
 // Button creates a button element.
 func Button(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("button", parseProps, parseChildren...)
+	return tagPtr("button", &parseProps, parseChildren...)
 }
 
 // Body creates a body element.
 func Body(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("body", parseProps, parseChildren...)
+	return tagPtr("body", &parseProps, parseChildren...)
 }
 
 // Code creates a code element.
 func Code(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("code", parseProps, parseChildren...)
+	return tagPtr("code", &parseProps, parseChildren...)
 }
 
 // Details creates a details disclosure element.
 func Details(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("details", parseProps, parseChildren...)
+	return tagPtr("details", &parseProps, parseChildren...)
 }
 
 // Dialog creates a dialog element.
 func Dialog(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("dialog", parseProps, parseChildren...)
+	return tagPtr("dialog", &parseProps, parseChildren...)
 }
 
 // Div creates a div element.
 func Div(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("div", parseProps, parseChildren...)
+	return tagPtr("div", &parseProps, parseChildren...)
 }
 
 // Em creates an em emphasis element.
 func Em(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("em", parseProps, parseChildren...)
+	return tagPtr("em", &parseProps, parseChildren...)
 }
 
 // Fieldset creates a fieldset element.
 func Fieldset(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("fieldset", parseProps, parseChildren...)
+	return tagPtr("fieldset", &parseProps, parseChildren...)
 }
 
 // Footer creates a footer element.
 func Footer(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("footer", parseProps, parseChildren...)
+	return tagPtr("footer", &parseProps, parseChildren...)
 }
 
 // Form creates a form element.
 func Form(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("form", parseProps, parseChildren...)
+	return tagPtr("form", &parseProps, parseChildren...)
 }
 
 // H1 creates an h1 heading element.
 func H1(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("h1", parseProps, parseChildren...)
+	return tagPtr("h1", &parseProps, parseChildren...)
 }
 
 // H2 creates an h2 heading element.
 func H2(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("h2", parseProps, parseChildren...)
+	return tagPtr("h2", &parseProps, parseChildren...)
 }
 
 // H3 creates an h3 heading element.
 func H3(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("h3", parseProps, parseChildren...)
+	return tagPtr("h3", &parseProps, parseChildren...)
 }
 
 // H4 creates an h4 heading element.
 func H4(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("h4", parseProps, parseChildren...)
+	return tagPtr("h4", &parseProps, parseChildren...)
 }
 
 // H5 creates an h5 heading element.
 func H5(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("h5", parseProps, parseChildren...)
+	return tagPtr("h5", &parseProps, parseChildren...)
 }
 
 // H6 creates an h6 heading element.
 func H6(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("h6", parseProps, parseChildren...)
+	return tagPtr("h6", &parseProps, parseChildren...)
 }
 
 // Head creates a head element.
 func Head(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("head", parseProps, parseChildren...)
+	return tagPtr("head", &parseProps, parseChildren...)
 }
 
 // Header creates a header element.
 func Header(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("header", parseProps, parseChildren...)
+	return tagPtr("header", &parseProps, parseChildren...)
 }
 
 // Html creates an html root element.
 func Html(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("html", parseProps, parseChildren...)
+	return tagPtr("html", &parseProps, parseChildren...)
 }
 
 // Hr creates an hr horizontal rule element.
 func Hr(parseProps Props) ui.Node {
-	return Tag("hr", parseProps)
+	return tagPtr("hr", &parseProps)
 }
 
 // Img creates an img image element.
 func Img(parseProps Props) ui.Node {
-	return Tag("img", parseProps)
+	return tagPtr("img", &parseProps)
 }
 
 // Iframe creates an iframe element.
 func Iframe(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("iframe", parseProps, parseChildren...)
+	return tagPtr("iframe", &parseProps, parseChildren...)
 }
 
 // Input creates an input element.
 func Input(parseProps Props) ui.Node {
-	return Tag("input", parseProps)
+	return tagPtr("input", &parseProps)
 }
 
 // HiddenInput creates a hidden input element with the given name and value.
@@ -464,37 +471,37 @@ func HiddenInput(parseName string, parseValue string) ui.Node {
 
 // Label creates a label element.
 func Label(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("label", parseProps, parseChildren...)
+	return tagPtr("label", &parseProps, parseChildren...)
 }
 
 // Legend creates a legend element.
 func Legend(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("legend", parseProps, parseChildren...)
+	return tagPtr("legend", &parseProps, parseChildren...)
 }
 
 // Li creates an li list-item element.
 func Li(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("li", parseProps, parseChildren...)
+	return tagPtr("li", &parseProps, parseChildren...)
 }
 
 // Main creates a main element.
 func Main(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("main", parseProps, parseChildren...)
+	return tagPtr("main", &parseProps, parseChildren...)
 }
 
 // Mark creates a mark element.
 func Mark(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("mark", parseProps, parseChildren...)
+	return tagPtr("mark", &parseProps, parseChildren...)
 }
 
 // Meta creates a meta element.
 func Meta(parseProps Props) ui.Node {
-	return Tag("meta", parseProps)
+	return tagPtr("meta", &parseProps)
 }
 
 // Nav creates a nav element.
 func Nav(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("nav", parseProps, parseChildren...)
+	return tagPtr("nav", &parseProps, parseChildren...)
 }
 
 // NoScript creates a noscript element.
@@ -529,102 +536,102 @@ func DNSPrefetch(parseHref string) ui.Node {
 
 // Option creates an option element.
 func Option(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("option", parseProps, parseChildren...)
+	return tagPtr("option", &parseProps, parseChildren...)
 }
 
 // P creates a p paragraph element.
 func P(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("p", parseProps, parseChildren...)
+	return tagPtr("p", &parseProps, parseChildren...)
 }
 
 // Pre creates a pre preformatted element.
 func Pre(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("pre", parseProps, parseChildren...)
+	return tagPtr("pre", &parseProps, parseChildren...)
 }
 
 // Script creates a script element.
 func Script(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("script", parseProps, parseChildren...)
+	return tagPtr("script", &parseProps, parseChildren...)
 }
 
 // Section creates a section element.
 func Section(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("section", parseProps, parseChildren...)
+	return tagPtr("section", &parseProps, parseChildren...)
 }
 
 // Select creates a select element.
 func Select(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("select", parseProps, parseChildren...)
+	return tagPtr("select", &parseProps, parseChildren...)
 }
 
 // Small creates a small element.
 func Small(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("small", parseProps, parseChildren...)
+	return tagPtr("small", &parseProps, parseChildren...)
 }
 
 // Span creates a span element.
 func Span(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("span", parseProps, parseChildren...)
+	return tagPtr("span", &parseProps, parseChildren...)
 }
 
 // Strong creates a strong element.
 func Strong(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("strong", parseProps, parseChildren...)
+	return tagPtr("strong", &parseProps, parseChildren...)
 }
 
 // Summary creates a summary element.
 func Summary(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("summary", parseProps, parseChildren...)
+	return tagPtr("summary", &parseProps, parseChildren...)
 }
 
 // Table creates a table element.
 func Table(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("table", parseProps, parseChildren...)
+	return tagPtr("table", &parseProps, parseChildren...)
 }
 
 // Tbody creates a tbody element.
 func Tbody(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("tbody", parseProps, parseChildren...)
+	return tagPtr("tbody", &parseProps, parseChildren...)
 }
 
 // Td creates a td table-data element.
 func Td(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("td", parseProps, parseChildren...)
+	return tagPtr("td", &parseProps, parseChildren...)
 }
 
 // Th creates a th table-header element.
 func Th(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("th", parseProps, parseChildren...)
+	return tagPtr("th", &parseProps, parseChildren...)
 }
 
 // Thead creates a thead element.
 func Thead(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("thead", parseProps, parseChildren...)
+	return tagPtr("thead", &parseProps, parseChildren...)
 }
 
 // Textarea creates a textarea element.
 func Textarea(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("textarea", parseProps, parseChildren...)
+	return tagPtr("textarea", &parseProps, parseChildren...)
 }
 
 // Time creates a time element.
 func Time(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("time", parseProps, parseChildren...)
+	return tagPtr("time", &parseProps, parseChildren...)
 }
 
 // Tr creates a tr table-row element.
 func Tr(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("tr", parseProps, parseChildren...)
+	return tagPtr("tr", &parseProps, parseChildren...)
 }
 
 // Ul creates a ul unordered-list element.
 func Ul(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("ul", parseProps, parseChildren...)
+	return tagPtr("ul", &parseProps, parseChildren...)
 }
 
 // Ol creates an ol ordered-list element.
 func Ol(parseProps Props, parseChildren ...ui.Node) ui.Node {
-	return Tag("ol", parseProps, parseChildren...)
+	return tagPtr("ol", &parseProps, parseChildren...)
 }
 
 // Tfoot creates a tfoot table section.
@@ -804,14 +811,8 @@ func toRuntimeCompactProps(parseProps *Props, parseEvents []eventProp) (string, 
 	// TabIndexZero sentinel also disqualifies the compact lane: the fast lane carries
 	// string attributes only, so an explicit tabindex="0" has to fall through to the
 	// map lane to be emitted at all.
-	if parseProps.Value != "" ||
-		parseProps.Rows != 0 ||
-		parseProps.Cols != 0 ||
-		hasTabIndexAttr(parseProps.TabIndex) ||
-		parseProps.MaxLength != 0 ||
-		parseProps.MinLength != 0 ||
-		parseProps.ColSpan != 0 ||
-		parseProps.RowSpan != 0 ||
+	if (parseProps.Rows|parseProps.Cols|parseProps.TabIndex|parseProps.MaxLength|parseProps.MinLength|parseProps.ColSpan|parseProps.RowSpan) != 0 ||
+		parseProps.Value != "" ||
 		parseProps.Checked ||
 		parseProps.Disabled ||
 		parseProps.Selected ||
@@ -827,11 +828,9 @@ func toRuntimeCompactProps(parseProps *Props, parseEvents []eventProp) (string, 
 	}
 
 	// ID, class, and data/aria attributes dominate normal markup. Pre-size for
-	// that shape, then append each string field directly. The previous
-	// implementation copied all 29 fields into a stack array and scanned it
-	// twice (count, then append) for every node, including class-only nodes.
-	// A rare long-tail attribute may grow the slice, while the common path gets
-	// one exact allocation and one field pass.
+	// that shape, then append each string field directly. Rare string fields
+	// are gated by a single branchless length-OR check so class/data-only nodes
+	// skip 27 individual branches.
 	parseAttrCapacity := len(parseProps.Data) + len(parseProps.Aria) + len(parseProps.DataAttrs)
 	if parseProps.DataAttr.Name != "" {
 		parseAttrCapacity++
@@ -853,86 +852,94 @@ func toRuntimeCompactProps(parseProps *Props, parseEvents []eventProp) (string, 
 	if parseProps.Class != "" {
 		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "class", Value: parseProps.Class})
 	}
-	if parseProps.Slot != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "slot", Value: parseProps.Slot})
-	}
-	if parseProps.Title != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "title", Value: parseProps.Title})
-	}
-	if parseProps.Type != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "type", Value: parseProps.Type})
-	}
-	if parseProps.Name != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "name", Value: parseProps.Name})
-	}
-	if parseProps.Placeholder != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "placeholder", Value: parseProps.Placeholder})
-	}
-	if parseProps.Accept != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "accept", Value: parseProps.Accept})
-	}
-	if parseProps.Href != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "href", Value: parseProps.Href})
-	}
-	if parseProps.Src != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "src", Value: parseProps.Src})
-	}
-	if parseProps.Alt != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "alt", Value: parseProps.Alt})
-	}
-	if parseProps.For != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "for", Value: parseProps.For})
-	}
-	if parseProps.Role != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "role", Value: parseProps.Role})
-	}
-	if parseProps.Target != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "target", Value: parseProps.Target})
-	}
-	if parseProps.Rel != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "rel", Value: parseProps.Rel})
-	}
-	if parseProps.As != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "as", Value: parseProps.As})
-	}
-	if parseProps.Action != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "action", Value: parseProps.Action})
-	}
-	if parseProps.Method != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "method", Value: parseProps.Method})
-	}
-	if parseProps.EncType != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "enctype", Value: parseProps.EncType})
-	}
-	if parseProps.AutoComplete != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "autocomplete", Value: parseProps.AutoComplete})
-	}
-	if parseProps.Min != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "min", Value: parseProps.Min})
-	}
-	if parseProps.Max != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "max", Value: parseProps.Max})
-	}
-	if parseProps.Step != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "step", Value: parseProps.Step})
-	}
-	if parseProps.Pattern != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "pattern", Value: parseProps.Pattern})
-	}
-	if parseProps.Lang != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "lang", Value: parseProps.Lang})
-	}
-	if parseProps.Dir != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "dir", Value: parseProps.Dir})
-	}
-	if parseProps.Width != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "width", Value: parseProps.Width})
-	}
-	if parseProps.Height != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "height", Value: parseProps.Height})
-	}
-	if parseProps.Loading != "" {
-		parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "loading", Value: parseProps.Loading})
+	if (len(parseProps.Slot) | len(parseProps.Title) | len(parseProps.Type) | len(parseProps.Name) |
+		len(parseProps.Placeholder) | len(parseProps.Accept) | len(parseProps.Href) | len(parseProps.Src) |
+		len(parseProps.Alt) | len(parseProps.For) | len(parseProps.Role) | len(parseProps.Target) |
+		len(parseProps.Rel) | len(parseProps.As) | len(parseProps.Action) | len(parseProps.Method) |
+		len(parseProps.EncType) | len(parseProps.AutoComplete) | len(parseProps.Min) | len(parseProps.Max) |
+		len(parseProps.Step) | len(parseProps.Pattern) | len(parseProps.Lang) | len(parseProps.Dir) |
+		len(parseProps.Width) | len(parseProps.Height) | len(parseProps.Loading)) != 0 {
+		if parseProps.Slot != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "slot", Value: parseProps.Slot})
+		}
+		if parseProps.Title != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "title", Value: parseProps.Title})
+		}
+		if parseProps.Type != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "type", Value: parseProps.Type})
+		}
+		if parseProps.Name != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "name", Value: parseProps.Name})
+		}
+		if parseProps.Placeholder != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "placeholder", Value: parseProps.Placeholder})
+		}
+		if parseProps.Accept != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "accept", Value: parseProps.Accept})
+		}
+		if parseProps.Href != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "href", Value: parseProps.Href})
+		}
+		if parseProps.Src != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "src", Value: parseProps.Src})
+		}
+		if parseProps.Alt != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "alt", Value: parseProps.Alt})
+		}
+		if parseProps.For != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "for", Value: parseProps.For})
+		}
+		if parseProps.Role != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "role", Value: parseProps.Role})
+		}
+		if parseProps.Target != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "target", Value: parseProps.Target})
+		}
+		if parseProps.Rel != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "rel", Value: parseProps.Rel})
+		}
+		if parseProps.As != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "as", Value: parseProps.As})
+		}
+		if parseProps.Action != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "action", Value: parseProps.Action})
+		}
+		if parseProps.Method != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "method", Value: parseProps.Method})
+		}
+		if parseProps.EncType != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "enctype", Value: parseProps.EncType})
+		}
+		if parseProps.AutoComplete != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "autocomplete", Value: parseProps.AutoComplete})
+		}
+		if parseProps.Min != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "min", Value: parseProps.Min})
+		}
+		if parseProps.Max != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "max", Value: parseProps.Max})
+		}
+		if parseProps.Step != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "step", Value: parseProps.Step})
+		}
+		if parseProps.Pattern != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "pattern", Value: parseProps.Pattern})
+		}
+		if parseProps.Lang != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "lang", Value: parseProps.Lang})
+		}
+		if parseProps.Dir != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "dir", Value: parseProps.Dir})
+		}
+		if parseProps.Width != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "width", Value: parseProps.Width})
+		}
+		if parseProps.Height != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "height", Value: parseProps.Height})
+		}
+		if parseProps.Loading != "" {
+			parseAttrs = append(parseAttrs, runtime.HostAttr{Name: "loading", Value: parseProps.Loading})
+		}
 	}
 
 	// Data/Aria segments come from map iteration; sort each segment so the
@@ -1421,12 +1428,12 @@ func toRuntimePropsWithEvents(parseProps *Props, parseEvents []eventProp) map[st
 	}
 	if len(parseProps.Data) != 0 {
 		for parseKey, parseValue := range parseProps.Data {
-			parseValues["data-"+parseKey] = parseValue
+			parseValues[internPrefixedAttrName(&dataAttrNameCache, "data-", parseKey)] = parseValue
 		}
 	}
 	if len(parseProps.Aria) != 0 {
 		for parseKey2, parseValue2 := range parseProps.Aria {
-			parseValues["aria-"+parseKey2] = parseValue2
+			parseValues[internPrefixedAttrName(&ariaAttrNameCache, "aria-", parseKey2)] = parseValue2
 		}
 	}
 	for _, parseEvent := range parseEvents {
@@ -1492,52 +1499,32 @@ func runtimeEventProps(parseProps *Props) []eventProp {
 	return parseEvents
 }
 
-// hasRuntimeEvents is the allocation-free, short-circuiting common-path scan.
-// Most host elements have no event props; avoiding thirty append-helper calls
-// per node is measurable in wasm. Event-bearing nodes pay this quick probe and
-// then the full collector exactly once.
+const (
+	propsEventsByteSpan  = unsafe.Offsetof(Props{}.OnScroll) - unsafe.Offsetof(Props{}.OnClick) + unsafe.Sizeof(Props{}.OnScroll)
+	propsEventsWordCount = int(propsEventsByteSpan / unsafe.Sizeof(uintptr(0)))
+)
+
+// hasRuntimeEvents scans the contiguous OnClick..OnScroll handler block as
+// machine words to reject event-free host nodes without 30 per-field branches.
 func hasRuntimeEvents(parseProps *Props) bool {
-	return parseProps.OnClick.Value() != nil ||
-		parseProps.OnInput.Value() != nil ||
-		parseProps.OnChange.Value() != nil ||
-		parseProps.OnSubmit.Value() != nil ||
-		parseProps.OnKeyDown.Value() != nil ||
-		parseProps.OnKeyUp.Value() != nil ||
-		parseProps.OnMouseUp.Value() != nil ||
-		parseProps.OnMouseDown.Value() != nil ||
-		parseProps.OnMouseEnter.Value() != nil ||
-		parseProps.OnMouseLeave.Value() != nil ||
-		parseProps.OnDoubleClick.Value() != nil ||
-		parseProps.OnContextMenu.Value() != nil ||
-		parseProps.OnWheel.Value() != nil ||
-		parseProps.OnTransitionEnd.Value() != nil ||
-		parseProps.OnAnimationEnd.Value() != nil ||
-		parseProps.OnLoad.Value() != nil ||
-		parseProps.OnError.Value() != nil ||
-		parseProps.OnPointerDown.Value() != nil ||
-		parseProps.OnPointerMove.Value() != nil ||
-		parseProps.OnPointerUp.Value() != nil ||
-		parseProps.OnTouchStart.Value() != nil ||
-		parseProps.OnTouchMove.Value() != nil ||
-		parseProps.OnTouchEnd.Value() != nil ||
-		parseProps.OnDragStart.Value() != nil ||
-		parseProps.OnDragOver.Value() != nil ||
-		parseProps.OnDrop.Value() != nil ||
-		parseProps.OnDragEnd.Value() != nil ||
-		parseProps.OnFocus.Value() != nil ||
-		parseProps.OnBlur.Value() != nil ||
-		parseProps.OnScroll.Value() != nil
+	parseWords := unsafe.Slice((*uintptr)(unsafe.Pointer(&parseProps.OnClick)), propsEventsWordCount)
+	var parseAcc uintptr
+	for parseI := 0; parseI < len(parseWords); parseI += 4 {
+		parseAcc |= parseWords[parseI] | parseWords[parseI+1] | parseWords[parseI+2] | parseWords[parseI+3]
+	}
+	return parseAcc != 0
 }
 
-// toInterfaces is a core package helper.
+// toInterfaces converts a slice of typed child nodes into a slab-backed []any
+// slice during live renders so container elements avoid per-node heap churn.
 func toInterfaces(parseChildren []ui.Node) []any {
 	if len(parseChildren) == 0 {
 		return nil
 	}
 
-	parseValues := make([]any, 0, len(parseChildren))
-	for _, parseChild := range parseChildren {
-		parseValues = append(parseValues, parseChild)
+	parseValues := runtime.AcquireRenderChildren(len(parseChildren))
+	for parseIndex, parseChild := range parseChildren {
+		parseValues[parseIndex] = parseChild
 	}
 
 	return parseValues

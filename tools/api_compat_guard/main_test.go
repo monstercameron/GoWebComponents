@@ -526,7 +526,7 @@ func findRepoRoot() (string, error) {
 		if moduleRaw, readErr := os.ReadFile(filepath.Join(dir, "go.mod")); readErr == nil {
 			// go.mod files may use CRLF on Windows; inspect the module
 			// directive by line instead of relying on a LF-terminated substring.
-			for _, line := range strings.Split(string(moduleRaw), "\n") {
+			for line := range strings.SplitSeq(string(moduleRaw), "\n") {
 				if strings.TrimSpace(line) == "module github.com/monstercameron/GoWebComponents/v8" {
 					return dir, nil
 				}

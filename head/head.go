@@ -1,11 +1,11 @@
 package head
 
 import (
-	"encoding/json"
 	"slices"
 	"strings"
 
 	"github.com/monstercameron/GoWebComponents/v8/html"
+	"github.com/monstercameron/GoWebComponents/v8/internal/jsoncodec"
 	"github.com/monstercameron/GoWebComponents/v8/router"
 	"github.com/monstercameron/GoWebComponents/v8/ui"
 )
@@ -202,19 +202,19 @@ func ResourceHints(parseHints ...ResourceHint) ui.Node {
 }
 
 // RenderJSONLD renders one JSON-LD script block for direct insertion into SSR head markup.
-func RenderJSONLD(parseValue any, parseScriptID string) (string, error) {
-	if parseValue == nil {
+func RenderJSONLD(value any, scriptID string) (string, error) {
+	if value == nil {
 		return "", nil
 	}
-	parseEncoded, parseErr := json.Marshal(parseValue)
-	if parseErr != nil {
-		return "", parseErr
+	encoded, err := jsoncodec.MarshalInlineScript(value, true)
+	if err != nil {
+		return "", err
 	}
-	parseScriptID = strings.TrimSpace(parseScriptID)
-	if parseScriptID == "" {
-		return `<script type="application/ld+json">` + escapeJSONForInlineScript(string(parseEncoded)) + `</script>`, nil
+	scriptID = strings.TrimSpace(scriptID)
+	if scriptID == "" {
+		return `<script type="application/ld+json">` + string(encoded) + `</script>`, nil
 	}
-	return `<script id="` + escapeHTMLAttribute(parseScriptID) + `" type="application/ld+json">` + escapeJSONForInlineScript(string(parseEncoded)) + `</script>`, nil
+	return `<script id="` + escapeHTMLAttribute(scriptID) + `" type="application/ld+json">` + string(encoded) + `</script>`, nil
 }
 
 // RenderToString emits a full SSR head fragment using router-managed metadata plus companion-owned helpers.
@@ -331,25 +331,28 @@ func resourceHintNode(parseHint ResourceHint) ui.Node {
 	return html.Link(html.Props{Raw: parseRaw})
 }
 
-func escapeJSONForInlineScript(parseText string) string {
-	parseReplacer := strings.NewReplacer(
+var (
+	inlineScriptJSONReplacer = strings.NewReplacer(
 		"<", `\u003c`,
 		">", `\u003e`,
 		"&", `\u0026`,
 		"\u2028", `\u2028`,
 		"\u2029", `\u2029`,
 	)
-	return parseReplacer.Replace(parseText)
-}
-
-func escapeHTMLAttribute(parseText string) string {
-	parseReplacer := strings.NewReplacer(
+	htmlAttributeReplacer = strings.NewReplacer(
 		"&", "&amp;",
 		`"`, "&quot;",
 		"<", "&lt;",
 		">", "&gt;",
 	)
-	return parseReplacer.Replace(parseText)
+)
+
+func escapeJSONForInlineScript(text string) string {
+	return inlineScriptJSONReplacer.Replace(text)
+}
+
+func escapeHTMLAttribute(text string) string {
+	return htmlAttributeReplacer.Replace(text)
 }
 
 func cloneDocument(parseDocument Document) Document {

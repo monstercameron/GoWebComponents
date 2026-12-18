@@ -352,7 +352,7 @@ func TestMutationQueueReplayConflictHandlerErrorKeepsOnlyUnfinishedEntries(parse
 		},
 	}
 
-	for parsePass := 0; parsePass < 2; parsePass++ {
+	for parsePass := range 2 {
 		if _, parseErr := parseQueue.ReplayWithOptions(context.Background(), parseExecutor, parseOptions); !errors.Is(parseErr, parseHandlerErr) {
 			parseT.Fatalf("pass %d: expected handler error, got %v", parsePass, parseErr)
 		}
@@ -390,7 +390,7 @@ func TestMutationQueueClearIsSerializedWithEnqueue(parseT *testing.T) {
 	}
 
 	var parseWG sync.WaitGroup
-	for parseI := 0; parseI < 20; parseI++ {
+	for range 20 {
 		parseWG.Add(2)
 		go func() { defer parseWG.Done(); _, _ = parseQueue.Enqueue(MutationDraft{URL: "/x"}) }()
 		go func() { defer parseWG.Done(); _ = parseQueue.Clear() }()

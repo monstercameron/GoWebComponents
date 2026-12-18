@@ -50,7 +50,6 @@ func TestAdversarial_InjectionViaRaw(t *testing.T) {
 		{"semicolon_escape_value", "content", `"hello;} body { color: red`},
 	}
 	for _, p := range payloads {
-		p := p
 		t.Run(p.name, func(t *testing.T) {
 			defer func() {
 				if r := recover(); r != nil {
@@ -76,7 +75,6 @@ func TestAdversarial_InjectionViaHexColor(t *testing.T) {
 		"0af\n}*{color:red",
 	}
 	for _, p := range payloads {
-		p := p
 		t.Run(p, func(t *testing.T) {
 			defer func() {
 				if r := recover(); r != nil {
@@ -99,7 +97,6 @@ func TestAdversarial_InjectionViaVarColor(t *testing.T) {
 		"ok\x00evil",
 	}
 	for _, p := range payloads {
-		p := p
 		t.Run(p[:min(len(p), 20)], func(t *testing.T) {
 			defer func() {
 				if r := recover(); r != nil {
@@ -122,7 +119,6 @@ func TestAdversarial_InjectionViaClassSel(t *testing.T) {
 		"foo\nbar",
 	}
 	for _, p := range payloads {
-		p := p
 		t.Run(p[:min(len(p), 20)], func(t *testing.T) {
 			defer func() {
 				if r := recover(); r != nil {
@@ -145,7 +141,6 @@ func TestAdversarial_InjectionViaSel(t *testing.T) {
 		"/*\n*/",
 	}
 	for _, p := range payloads {
-		p := p
 		t.Run(p[:min(len(p), 20)], func(t *testing.T) {
 			defer func() {
 				if r := recover(); r != nil {
@@ -168,7 +163,6 @@ func TestAdversarial_InjectionViaAttrEq(t *testing.T) {
 		{"data-y", "val\nbreaker"},
 	}
 	for _, p := range payloads {
-		p := p
 		t.Run(p.name+":"+p.val[:min(len(p.val), 20)], func(t *testing.T) {
 			defer func() {
 				if r := recover(); r != nil {
@@ -191,7 +185,6 @@ func TestAdversarial_InjectionViaKeyframeOffset(t *testing.T) {
 		"100%\n}body{color:red",
 	}
 	for _, o := range offsets {
-		o := o
 		t.Run(o[:min(len(o), 20)], func(t *testing.T) {
 			defer func() {
 				if r := recover(); r != nil {
@@ -216,7 +209,6 @@ func TestAdversarial_InjectionViaKeyframeName(t *testing.T) {
 		"name\x00inject",
 	}
 	for _, n := range names {
-		n := n
 		t.Run(n[:min(len(n), 20)], func(t *testing.T) {
 			defer func() {
 				if r := recover(); r != nil {
@@ -241,7 +233,6 @@ func TestAdversarial_InjectionViaDefineVariant(t *testing.T) {
 		"&/*injection*/",
 	}
 	for _, p := range payloads {
-		p := p
 		t.Run(p[:min(len(p), 20)], func(t *testing.T) {
 			defer func() {
 				if r := recover(); r != nil {
@@ -264,7 +255,6 @@ func TestAdversarial_InjectionViaRawMedia(t *testing.T) {
 		"screen\n}body{color:red",
 	}
 	for _, p := range payloads {
-		p := p
 		t.Run(p[:min(len(p), 20)], func(t *testing.T) {
 			defer func() {
 				if r := recover(); r != nil {
@@ -322,7 +312,7 @@ func TestAdversarial_DeterminismUnderPermutations(t *testing.T) {
 			classes = append(classes, string(class))
 			return
 		}
-		for i := 0; i < k; i++ {
+		for i := range k {
 			heaps(k - 1)
 			if k%2 == 0 {
 				perm[i], perm[k-1] = perm[k-1], perm[i]
@@ -471,7 +461,7 @@ func TestAdversarial_DeepVariantNesting(t *testing.T) {
 	// Build 50 layers of Hover nesting
 	rules := []css.Rule{css.Display.Flex}
 	wrapped := rules
-	for i := 0; i < 50; i++ {
+	for range 50 {
 		wrapped = css.Hover(wrapped...)
 	}
 	css.New(wrapped...)
@@ -491,7 +481,7 @@ func TestAdversarial_DeepSelectorNesting(t *testing.T) {
 	// Build 50 layers of Child/Descendant nesting
 	rules := []css.Rule{css.Display.Flex}
 	wrapped := rules
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		if i%2 == 0 {
 			wrapped = css.Child(css.El("div"), wrapped...)
 		} else {
@@ -566,7 +556,7 @@ func TestAdversarial_ConcurrentNew(t *testing.T) {
 	var wg sync.WaitGroup
 	const goroutines = 200
 
-	for i := 0; i < goroutines; i++ {
+	for i := range goroutines {
 		wg.Add(1)
 		go func(n int) {
 			defer wg.Done()
@@ -585,7 +575,7 @@ func TestAdversarial_ConcurrentResetAndNew(t *testing.T) {
 	var wg sync.WaitGroup
 	const goroutines = 100
 
-	for i := 0; i < goroutines; i++ {
+	for i := range goroutines {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
@@ -605,7 +595,7 @@ func TestAdversarial_ConcurrentSetSink(t *testing.T) {
 	var wg sync.WaitGroup
 	const goroutines = 50
 
-	for i := 0; i < goroutines; i++ {
+	for i := range goroutines {
 		wg.Add(3)
 		go func() {
 			defer wg.Done()
@@ -629,7 +619,7 @@ func TestAdversarial_ConcurrentSetSink(t *testing.T) {
 func TestAdversarial_ConcurrentSeed(t *testing.T) {
 	css.Reset()
 	var wg sync.WaitGroup
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		wg.Add(1)
 		go func(n int) {
 			defer wg.Done()
@@ -741,7 +731,7 @@ func TestAdversarial_MultipleResets(t *testing.T) {
 			t.Fatalf("panic on multiple resets: %v", r)
 		}
 	}()
-	for i := 0; i < 50; i++ {
+	for range 50 {
 		css.Reset()
 	}
 	css.New(css.Display.Flex)
@@ -793,7 +783,7 @@ func TestAdversarial_StyleBlockAttributeEscaping(t *testing.T) {
 	// but class names are hashed, so injection there is extremely unlikely.
 	// Let's verify the structure is valid when many classes exist.
 	css.Reset()
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		css.New(css.Raw("--idx", strings.Repeat("a", i+1)))
 	}
 	sb := css.StyleBlock()
@@ -847,17 +837,3 @@ func TestAdversarial_MarkImportantIdempotent(t *testing.T) {
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}

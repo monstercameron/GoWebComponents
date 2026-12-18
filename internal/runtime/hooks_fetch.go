@@ -4,6 +4,7 @@ package runtime
 
 import (
 	"fmt"
+	goruntime "runtime"
 	"sync"
 	"syscall/js"
 	"weak"
@@ -21,19 +22,26 @@ var (
 	fetchRequestSeqs  = map[fetchRequestSeqKey]uint64{}
 )
 
+// cleanupFetchRequestSeq removes a collected Hooks slot entry from fetchRequestSeqs.
+func cleanupFetchRequestSeq(parseKey fetchRequestSeqKey) {
+	fetchRequestSeqMu.Lock()
+	defer fetchRequestSeqMu.Unlock()
+	delete(fetchRequestSeqs, parseKey)
+}
+
 // bumpFetchRequestSeq starts a new request for a fetch slot and returns its
-// sequence number. Slots whose hooks were collected are pruned on the way.
+// sequence number, registering a GC cleanup when the slot first enters the map.
 func bumpFetchRequestSeq(parseHooks *Hooks, parseIndex int) uint64 {
 	fetchRequestSeqMu.Lock()
 	defer fetchRequestSeqMu.Unlock()
-	for parseKey := range fetchRequestSeqs {
-		if parseKey.hooks.Value() == nil {
-			delete(fetchRequestSeqs, parseKey)
-		}
-	}
 	parseKey := fetchRequestSeqKey{hooks: weak.Make(parseHooks), index: parseIndex}
-	fetchRequestSeqs[parseKey]++
-	return fetchRequestSeqs[parseKey]
+	parseSeq, parseExists := fetchRequestSeqs[parseKey]
+	parseSeq++
+	fetchRequestSeqs[parseKey] = parseSeq
+	if parseHooks != nil && !parseExists {
+		goruntime.AddCleanup(parseHooks, cleanupFetchRequestSeq, parseKey)
+	}
+	return parseSeq
 }
 
 // isFetchRequestCurrent reports whether parseSeq is still the newest request for

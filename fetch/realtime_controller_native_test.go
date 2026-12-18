@@ -440,7 +440,7 @@ func TestRealtimeControllerConsecutiveFailedReconnectsHonorMax(parseT *testing.T
 
 		parseController.start()
 		parseCalls.get(0).parseCallbacks.handleOpen()
-		for parseI := 0; parseI < 2; parseI++ {
+		for parseI := range 2 {
 			parseCalls.get(parseI).parseCallbacks.handleClose()
 			parseWant := parseI + 2
 			waitFetchTestCondition(parseT, time.Second, func() bool { return parseCalls.count() == parseWant })

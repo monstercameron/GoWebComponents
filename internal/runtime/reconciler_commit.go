@@ -21,6 +21,10 @@ type attrUpdateBatchDOMAdapter interface {
 	EndAttrUpdateBatch()
 }
 
+type domNodeReleaseAdapter interface {
+	ReleaseDOMNode(DOMNode)
+}
+
 // commitRoot commits all changes to the DOM
 func (parseRt *Runtime) commitRoot() {
 	parseStart := commitTimingStart()
@@ -69,11 +73,7 @@ func (parseRt *Runtime) commitRoot() {
 	}
 
 	// Process deletions first
-	for _, parseFiber := range parseRt.deletions {
-		// Deletions need to find their parent DOM node
-		// We can't pass a cached parent here easily because deletions can be anywhere
-		parseRt.commitWork(parseFiber, nil)
-	}
+	parseRt.commitDeletionsBatch()
 	// Clear deletions but keep capacity.
 	//
 	// clear() before the reslice, because [:0] alone keeps every *Fiber in the
@@ -88,6 +88,9 @@ func (parseRt *Runtime) commitRoot() {
 	parseCommittedRoot := parseRt.wipRoot
 	if parseRt.wipRoot != nil && parseRt.wipRoot.child != nil {
 		parseRt.finalizeHydrationBoundary(parseRt.wipRoot.childHydration, parseRt.wipRoot)
+		if parseRt.wipRoot.alternate != nil && !IsDOMNodeNull(parseRt.wipRoot.dom) {
+			parseRt.bindNeededSerializedChildren(parseRt.wipRoot)
+		}
 		// The root fiber's DOM node is the container
 		parseBatchAdapter, parseSupportsBatching := parseRt.domAdapter.(interface {
 			BeginBatch(DOMNode)
@@ -179,6 +182,9 @@ func (parseRt *Runtime) commitRoot() {
 	// never becomes a stranded update.
 	parseRt.scheduleDeferredLaneWork()
 	parseRt.scheduleFollowUpForInFlightUpdate()
+	if !parseRt.passiveDrainScheduled {
+		parseRt.resetCleanBoundaryRecoveryCounts()
+	}
 
 	// G16: signal "app ready" once the first commit (initial paint + effects) is
 	// done. No-op on every later commit.
@@ -338,6 +344,16 @@ func (parseRt *Runtime) commitWorkFiber(parseFiber *Fiber, parseDomParent DOMNod
 		return parseFiber.sibling
 	}
 
+	if parseFiber.serializedUnbound && parseFiber.alternate != nil && !IsDOMNodeNull(parseFiber.alternate.dom) {
+		parseFiber.dom = parseFiber.alternate.dom
+		parseFiber.serializedUnbound = false
+	}
+
+	parsePrevCommitFiber := parseRt.activeCommitFiber
+	parsePrevCommitPhase := parseRt.activeCommitPhase
+	parseRt.activeCommitFiber = parseFiber
+	parseRt.activeCommitPhase = PanicPhaseDeferred
+
 	// Fast path: most calls have valid domParent
 	if IsDOMNodeNull(parseDomParent) {
 		parseDomParentFiber := parseFiber.parent
@@ -468,6 +484,8 @@ func (parseRt *Runtime) commitWorkFiber(parseFiber *Fiber, parseDomParent DOMNod
 		} else if parseFiber.effectTag == effectTagDeletion {
 			// fmt.Printf("DEBUG: Committing deletion for %v\n", fiber.typeOf)
 			parseRt.commitDeletion(parseFiber, parseDomParent)
+			parseRt.activeCommitFiber = parsePrevCommitFiber
+			parseRt.activeCommitPhase = parsePrevCommitPhase
 			return nil
 		}
 	}
@@ -475,6 +493,8 @@ func (parseRt *Runtime) commitWorkFiber(parseFiber *Fiber, parseDomParent DOMNod
 	if isPortal {
 		if parseFiber.effectTag == effectTagDeletion {
 			parseRt.commitDeletion(parseFiber, parsePortalParent)
+			parseRt.activeCommitFiber = parsePrevCommitFiber
+			parseRt.activeCommitPhase = parsePrevCommitPhase
 			return nil
 		}
 		if isParsePortalTargetChanged {
@@ -488,6 +508,8 @@ func (parseRt *Runtime) commitWorkFiber(parseFiber *Fiber, parseDomParent DOMNod
 			// placement once the target element exists, instead of leaving
 			// the portal permanently empty.
 			parseFiber.portalUnresolved = true
+			parseRt.activeCommitFiber = parsePrevCommitFiber
+			parseRt.activeCommitPhase = parsePrevCommitPhase
 			return parseFiber.sibling
 		}
 		if parseFiber.alternate != nil && parseFiber.alternate.portalUnresolved {
@@ -509,8 +531,15 @@ func (parseRt *Runtime) commitWorkFiber(parseFiber *Fiber, parseDomParent DOMNod
 	}
 	parseRt.finalizeHydrationBoundary(parseFiber.childHydration, parseFiber)
 
-	// Recursively commit children and siblings
-	if parseFiber.child != nil {
+	// Recursively commit children and siblings only when this subtree actually
+	// carries descendant commit work, child-order repair, placement, hydration,
+	// or a portal target. A parent whose own attributes updated with zero child
+	// changes skips scanning and walking its entire child list.
+	if parseFiber.child != nil && (parseRt.wipRoot == nil || parseFiber.subtreeCommit || parseFiber.needsChildOrder ||
+		parseFiber.effectTag == effectTagPlacement || parseRt.hydrating || isPortal) {
+		if parseFiber.alternate != nil && !IsDOMNodeNull(parseFiber.dom) {
+			parseRt.bindNeededSerializedChildren(parseFiber)
+		}
 		parseBatchAdapter, parseSupportsBatching := parseRt.domAdapter.(interface {
 			BeginBatch(DOMNode)
 			EndBatch()
@@ -533,6 +562,8 @@ func (parseRt *Runtime) commitWorkFiber(parseFiber *Fiber, parseDomParent DOMNod
 			}
 		}
 	}
+	parseRt.activeCommitFiber = parsePrevCommitFiber
+	parseRt.activeCommitPhase = parsePrevCommitPhase
 	return parseFiber.sibling
 }
 
@@ -541,7 +572,14 @@ func (parseRt *Runtime) commitDeletion(parseFiber *Fiber, parseDomParent DOMNode
 	if parseFiber == nil {
 		return
 	}
-	// fmt.Printf("DEBUG: commitDeletion for %v\n", fiber.typeOf)
+	// Fast path: plain leaf host node with no hooks, cold state, special props,
+	// or children skips cleanup/teardown walks and removes directly.
+	if parseFiber.hooks == nil && parseFiber.cold == nil && parseFiber.child == nil &&
+		parseFiber.props == nil && !IsDOMNodeNull(parseFiber.dom) {
+		parseRt.domAdapter.RemoveChild(parseDomParent, parseFiber.dom)
+		parseRt.releaseDeletedSubtree(parseFiber)
+		return
+	}
 	// Run all cleanup functions before removing from DOM
 	parseRt.runCleanups(parseFiber)
 
@@ -617,6 +655,11 @@ func (parseRt *Runtime) releaseDeletedSubtree(parseFiber *Fiber) {
 		parseRecyclableHost = true
 	}
 
+	if parseFiber.dom != nil {
+		if parseReleaser, parseOk := parseRt.domAdapter.(domNodeReleaseAdapter); parseOk {
+			parseReleaser.ReleaseDOMNode(parseFiber.dom)
+		}
+	}
 	parseFiber.parent = nil
 	parseFiber.child = nil
 	parseFiber.sibling = nil

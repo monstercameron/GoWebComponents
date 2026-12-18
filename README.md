@@ -72,7 +72,7 @@ go -C tools run ./gwc desktop doctor -root ../examples/desktop/wails-counter
 go -C tools run ./gwc desktop dev -root ../examples/desktop/wails-counter
 ```
 
-Requires Windows, Go 1.27.1 or newer and the WebView2 runtime. The native host embeds the GWC
+Requires Windows, Go 1.27.5 or newer and the WebView2 runtime. The native host embeds the GWC
 Wasm frontend; `desktop dev` rebuilds and restarts it on source changes.
 Use `desktop build` for an executable or `desktop package` for an unsigned ZIP.
 Signing and installer distribution are separate steps.
@@ -109,7 +109,7 @@ import (
 
 Requirements:
 
-- Go 1.27.1 or newer is recommended for current standard-library security fixes
+- Go 1.27.5 or newer is recommended for current standard-library security fixes
   (v7 development requires Go 1.27: the module's language-version floor is Go 1.27)
 - A browser with WebAssembly support
 

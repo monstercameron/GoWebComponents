@@ -28,6 +28,8 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+
+	"github.com/monstercameron/GoWebComponents/v8/diagnostics"
 )
 
 // Profile names a pacing trade-off.
@@ -106,10 +108,7 @@ func Apply(parseProfile Profile, parseMemoryLimitBytes int64) (Settings, Previou
 	}
 
 	// A non-positive limit means off, so report it as 0 like the Settings doc says.
-	parseAppliedLimit := parseMemoryLimitBytes
-	if parseAppliedLimit < 0 {
-		parseAppliedLimit = 0
-	}
+	parseAppliedLimit := max(parseMemoryLimitBytes, 0)
 
 	return Settings{
 		Profile:          parseProfile,
@@ -224,4 +223,103 @@ func (parseStats PauseStats) MeetsM7() bool {
 		return false
 	}
 	return parseStats.MaxPauseMillis() <= M7BudgetMillis
+}
+
+const defaultBudgetNanos = int64(M7BudgetMillis * 1e6)
+
+func resolveBudgetNanos(budgetNanos int64) int64 {
+	if budgetNanos <= 0 {
+		return defaultBudgetNanos
+	}
+	return budgetNanos
+}
+
+// CheckBudget reports whether stats stays within budgetNanos (defaulting to
+// M7BudgetMillis when budgetNanos <= 0) without pause-buffer truncation.
+func CheckBudget(stats PauseStats, budgetNanos int64) bool {
+	if stats.Truncated {
+		return false
+	}
+	return stats.MaxNanos <= resolveBudgetNanos(budgetNanos)
+}
+
+// PauseBudgetEvent describes a GC pause budget breach observed by PauseBudgetGuard.
+type PauseBudgetEvent struct {
+	// Stats is the PauseStats reading that triggered the guard.
+	Stats PauseStats
+	// BudgetNanos is the enforced pause budget in nanoseconds.
+	BudgetNanos int64
+	// Snapshot holds the trailing execution trace bytes captured from FlightRecorder, if configured.
+	Snapshot []byte
+	// SnapshotErr holds any error returned while capturing Snapshot.
+	SnapshotErr error
+}
+
+// PauseBudgetGuardConfig configures a PauseBudgetGuard.
+type PauseBudgetGuardConfig struct {
+	// BudgetNanos is the maximum pause allowed in nanoseconds. Values <= 0 default to M7BudgetMillis (3 ms).
+	BudgetNanos int64
+	// FlightRecorder is an optional flight recorder from which a trailing trace snapshot is captured on breach.
+	FlightRecorder *diagnostics.FlightRecorder
+	// OnBreach is an optional callback invoked when CheckBudget returns false.
+	OnBreach func(PauseBudgetEvent)
+}
+
+// PauseBudgetGuard checks GC pause stats against a budget and captures a
+// trailing flight-recorder snapshot or invokes a callback when the budget is breached.
+type PauseBudgetGuard struct {
+	budgetNanos    int64
+	flightRecorder *diagnostics.FlightRecorder
+	onBreach       func(PauseBudgetEvent)
+}
+
+// NewPauseBudgetGuard creates a PauseBudgetGuard from cfg.
+func NewPauseBudgetGuard(cfg PauseBudgetGuardConfig) *PauseBudgetGuard {
+	return &PauseBudgetGuard{
+		budgetNanos:    resolveBudgetNanos(cfg.BudgetNanos),
+		flightRecorder: cfg.FlightRecorder,
+		onBreach:       cfg.OnBreach,
+	}
+}
+
+// BudgetNanos returns the configured pause budget in nanoseconds.
+func (g *PauseBudgetGuard) BudgetNanos() int64 {
+	if g == nil {
+		return defaultBudgetNanos
+	}
+	return g.budgetNanos
+}
+
+// Check evaluates stats against the guard's budget, capturing a flight-recorder
+// snapshot and invoking OnBreach when the budget is exceeded or truncated.
+func (g *PauseBudgetGuard) Check(stats PauseStats) bool {
+	budgetNanos := g.BudgetNanos()
+	if CheckBudget(stats, budgetNanos) {
+		return true
+	}
+	if g == nil {
+		return false
+	}
+
+	event := PauseBudgetEvent{
+		Stats:       stats,
+		BudgetNanos: budgetNanos,
+	}
+	if g.flightRecorder != nil {
+		event.Snapshot, event.SnapshotErr = g.flightRecorder.CaptureSnapshot()
+	}
+	if g.onBreach != nil {
+		g.onBreach(event)
+	}
+	return false
+}
+
+// CheckMemStats computes pause stats between before and after and evaluates
+// them with Check.
+func (g *PauseBudgetGuard) CheckMemStats(before runtime.MemStats, after runtime.MemStats) (PauseStats, bool, error) {
+	stats, err := ReadPauses(before, after)
+	if err != nil {
+		return PauseStats{}, false, err
+	}
+	return stats, g.Check(stats), nil
 }

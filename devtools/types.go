@@ -555,12 +555,25 @@ type BugCaptureBundle struct {
 }
 
 // SupportDiagnosticBundle packages one redacted debugging artifact for support workflows.
+// RuntimeHealthSnapshot summarizes host-side goroutine leak and memory telemetry
+// captured for support bundles on native targets.
+type RuntimeHealthSnapshot struct {
+	GoroutineLeakCount int    `json:"goroutineLeakCount,omitempty"`
+	GoroutineLeaks     string `json:"goroutineLeaks,omitempty"`
+	TotalMemoryBytes   uint64 `json:"totalMemoryBytes,omitempty"`
+	HeapObjectsBytes   uint64 `json:"heapObjectsBytes,omitempty"`
+	HeapReleasedBytes  uint64 `json:"heapReleasedBytes,omitempty"`
+	OSStacksBytes      uint64 `json:"osStacksBytes,omitempty"`
+	RSSProfileActive   bool   `json:"rssProfileActive,omitempty"`
+}
+
 type SupportDiagnosticBundle struct {
-	Version    int
-	Sanitized  bool
-	Label      string
-	CapturedAt string
-	Trace      TraceCapture
+	Version       int
+	Sanitized     bool
+	Label         string
+	CapturedAt    string
+	Trace         TraceCapture
+	RuntimeHealth *RuntimeHealthSnapshot `json:",omitempty"`
 }
 
 // KernelSnapshot is the top-level devtools view of plugin kernel state.

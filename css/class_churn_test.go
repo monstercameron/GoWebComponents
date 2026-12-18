@@ -23,7 +23,7 @@ func TestClassRegistryChurnWarnsOnceOverThreshold(parseT *testing.T) {
 	}()
 
 	// Register distinct classes past the threshold.
-	for parseI := 0; parseI < 10; parseI++ {
+	for parseI := range 10 {
 		registerAndEmit("c-churn-"+strconv.Itoa(parseI), ".c-churn-"+strconv.Itoa(parseI)+"{}")
 	}
 
@@ -47,7 +47,7 @@ func TestClassRegistryUnderThresholdDoesNotWarn(parseT *testing.T) {
 		Reset()
 	}()
 
-	for parseI := 0; parseI < 20; parseI++ {
+	for parseI := range 20 {
 		registerAndEmit("c-ok-"+strconv.Itoa(parseI), ".c-ok-"+strconv.Itoa(parseI)+"{}")
 	}
 	if parseWarnCount != 0 {

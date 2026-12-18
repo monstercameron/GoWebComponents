@@ -443,6 +443,36 @@ func (parseS Snapshot) Select(parseKeys ...string) Snapshot {
 	return parseSelected
 }
 
+// GetAs returns the typed value for id if present in the snapshot and assignable to T.
+func (s Snapshot) GetAs[T any](id string) (T, bool) {
+	var zero T
+	if s == nil {
+		return zero, false
+	}
+	raw, ok := s[id]
+	if !ok {
+		return zero, false
+	}
+	typed, ok := raw.(T)
+	if !ok {
+		return zero, false
+	}
+	return typed, true
+}
+
+// GetKey returns the typed value for key if present in the snapshot and assignable to T.
+func (s Snapshot) GetKey[T any](key AtomKey[T]) (T, bool) {
+	return s.GetAs[T](key.ID())
+}
+
+// SetKey stores a typed value for key in the snapshot.
+func (s Snapshot) SetKey[T any](key AtomKey[T], value T) {
+	if s == nil {
+		return
+	}
+	s[key.ID()] = value
+}
+
 // ApplySnapshot merges atom values from snapshot into the global runtime and
 // schedules subscribed components for updates.
 func ApplySnapshot(parseSnapshot Snapshot) error {

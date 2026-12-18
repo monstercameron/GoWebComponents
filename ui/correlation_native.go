@@ -19,6 +19,10 @@ var (
 	w3cTraceContextKey = w3cTraceContextKeyType{}
 )
 
+func resolveStreamCorrelationID(ctx context.Context) string {
+	return CorrelationIDFromContext(ctx)
+}
+
 // W3CTraceContext holds a parsed W3C Trace Context propagation envelope
 // (https://www.w3.org/TR/trace-context/).
 //

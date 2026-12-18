@@ -35,7 +35,7 @@ func TestCallBoundsErrorBodyRead(parseT *testing.T) {
 		parseMux.HandleFunc(Endpoint("Huge"), func(parseW http.ResponseWriter, parseR *http.Request) {
 			parseW.WriteHeader(http.StatusBadGateway)
 			parseChunk := make([]byte, 1<<20)
-			for parseI := 0; parseI < 8; parseI++ {
+			for range 8 {
 				if _, parseErr := parseW.Write(parseChunk); parseErr != nil {
 					return
 				}

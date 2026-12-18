@@ -3,6 +3,7 @@ package runtime
 import (
 	"strings"
 	"sync"
+	"time"
 )
 
 type elementScratchPool struct {
@@ -187,12 +188,16 @@ func acquireWorkInProgress(parseOldFiber *Fiber) *Fiber {
 
 // acquireWorkInProgressForOverwrite returns a work-in-progress fiber ready to
 // be overwritten with a full Fiber literal, along with any reusable cold block
-// already attached to the alternate slot. Skipping the intermediate zero-fill
-// avoids writing the entire Fiber struct twice per update.
-func acquireWorkInProgressForOverwrite(oldFiber *Fiber) (*Fiber, *fiberCold) {
+// already attached to the alternate slot. When no alternate exists yet (first
+// update after mount), carve from the runtime's recycled/slab fiber pool
+// instead of issuing individual heap allocations per fiber.
+func (parseRt *Runtime) acquireWorkInProgressForOverwrite(oldFiber *Fiber) (*Fiber, *fiberCold) {
 	if oldFiber != nil && oldFiber.alternate != nil {
 		reused := oldFiber.alternate
 		return reused, reused.cold
+	}
+	if parseRt != nil {
+		return parseRt.acquireMountFiber(), nil
 	}
 	return new(Fiber), nil
 }
@@ -299,12 +304,35 @@ func (parseRt *Runtime) buildFiberNeedsWork(parseOldFiber *Fiber, parseElem *Ele
 		return true, false
 	}
 
-	if parseRt.isFiberDirty(parseOldFiber) || parseOldFiber.needsUpdate {
+	if parseOldFiber.dirty || parseOldFiber.needsUpdate || parseRt.isFiberDirty(parseOldFiber) {
 		return true, false
 	}
 	if parseOldFiber.needsChildReconcile {
 		return false, true
 	}
+
+	// Fast path first: plain compact host elements (no special/event props)
+	// dominate real DOM trees; diff them before checking text/component shapes.
+	if parseOldFiber.isCompactHostProps && !parseOldFiber.hasCompactSpecialProps && parseOldFiber.props == nil &&
+		parseElem.isCompactHostProps && !parseElem.hasCompactSpecialProps && parseElem.Props == nil {
+		if parseOldFiber.hasDirectText != parseElem.hasDirectText {
+			return true, true
+		}
+		if parseOldFiber.hasDirectText && parseOldFiber.textContent != parseElem.TextContent {
+			return true, false
+		}
+		if parseOldFiber.key != parseElem.Key || !hostAttrsEqual(parseOldFiber.getHostAttrs, parseElem.getHostAttrs) {
+			return true, false
+		}
+		if parseOldFiber.hasDirectText {
+			return false, false
+		}
+		if childrenEqual(parseOldFiber.children, parseElem.Children) {
+			return false, false
+		}
+		return false, true
+	}
+
 	parseElemProps := getElementFiberProps(parseElem)
 	parseElemChildren := getElementChildren(parseElem)
 
@@ -447,7 +475,11 @@ func (parseRt *Runtime) buildUpdatedFiber(parseWipFiber *Fiber, parseOldFiber *F
 	isParseNeedsUpdate, isParseNeedsChildReconcile := parseRt.buildFiberNeedsWork(parseOldFiber, parseElem)
 	parseEffectTag := buildUpdateEffectTag(parseElem.Type, isParseNeedsUpdate)
 	parseElemProps := getElementFiberProps(parseElem)
-	parseNewFiber, reusedCold := acquireWorkInProgressForOverwrite(parseOldFiber)
+	parseNewFiber, reusedCold := parseRt.acquireWorkInProgressForOverwrite(parseOldFiber)
+	var nextCold *fiberCold
+	if parseOldFiber.cold != nil || reusedCold != nil {
+		nextCold = clonePreservedCold(parseOldFiber, reusedCold)
+	}
 	*parseNewFiber = Fiber{
 		// Adopt the CURRENT element's type, not the old fiber's.
 		//
@@ -484,7 +516,7 @@ func (parseRt *Runtime) buildUpdatedFiber(parseWipFiber *Fiber, parseOldFiber *F
 		needsChildReconcile:    isParseNeedsChildReconcile,
 		hooks:                  parseOldFiber.hooks,
 		hydration:              parseWipFiber.childHydration,
-		cold:                   clonePreservedCold(parseOldFiber, reusedCold),
+		cold:                   nextCold,
 		fineGrained:            parseOldFiber.fineGrained,
 		hasDirectText:          parseElem.hasDirectText,
 		isCompactHostProps:     parseElem.isCompactHostProps,
@@ -508,8 +540,10 @@ func (parseRt *Runtime) buildUpdatedFiber(parseWipFiber *Fiber, parseOldFiber *F
 		updateLane:   parseOldFiber.updateLane,
 		ownerRuntime: parseRt,
 	}
-	ensureFineGrainedTwinLink(parseOldFiber, parseNewFiber)
-	parseRt.handleClonedFiberSubscriptionMove(parseOldFiber, parseNewFiber)
+	parseOldFiber.alternate = parseNewFiber
+	if parseOldFiber.cold != nil {
+		parseRt.handleClonedFiberSubscriptionMove(parseOldFiber, parseNewFiber)
+	}
 	if (parseEffectTag != effectTagNone || parseNewFiber.portalUnresolved) && !parseWipFiber.subtreeCommit {
 		markFiberCommitPath(parseWipFiber)
 	}
@@ -554,7 +588,7 @@ func (parseRt *Runtime) buildPlacementFiber(parseWipFiber *Fiber, parseElem *Ele
 		underFineGrained:       parseWipFiber.fineGrained || parseWipFiber.underFineGrained,
 		ancestorFlagsValid:     true,
 		updateOrigin:           oldFiberUpdateOrigin(parseOldFiber, parseElem.Type),
-		ownerRuntime:           runtimeForFiber(parseWipFiber),
+		ownerRuntime:           parseRt,
 	}
 	// Every placement under this parent needs the ancestor commit path, but a
 	// sibling batch reaches the same parent repeatedly. Once the parent is
@@ -590,12 +624,6 @@ func buildUpdateEffectTag(parseTypeOf any, isParseNeedsUpdate bool) effectTagKin
 // GetCurrentFiber returns the fiber currently being processed
 func (parseRt *Runtime) reconcileChildren(parseWipFiber *Fiber, parseElements []any) {
 	parseWipFiber.needsChildOrder = false
-	// A serialized mount binds its root immediately and leaves descendants as
-	// lightweight positional handles. Resolve this parent's direct old child
-	// level before reconciliation changes sibling order or replaces nodes.
-	if parseWipFiber.alternate != nil {
-		parseRt.bindSerializedChildLevel(parseWipFiber.alternate)
-	}
 	// Fast path: empty elements
 	if len(parseElements) == 0 {
 		if parseWipFiber.alternate != nil && parseWipFiber.alternate.child != nil {
@@ -615,11 +643,6 @@ func (parseRt *Runtime) reconcileChildren(parseWipFiber *Fiber, parseElements []
 	parseWasAllocated := false
 	if !parseWipFiber.fragmentHintValid || parseWipFiber.hasFragmentChildren || !isHostFiber(parseWipFiber) {
 		parseFlatElements, parseWasAllocated = flattenFragments(parseElements)
-	}
-	if parseWasAllocated {
-		defer func() {
-			slicePool.clear(parseFlatElements)
-		}()
 	}
 	parseElements = parseFlatElements
 	reportUnkeyedComponentAliasing(parseWipFiber, parseElements)
@@ -641,6 +664,9 @@ func (parseRt *Runtime) reconcileChildren(parseWipFiber *Fiber, parseElements []
 			reportDuplicateKeys(parseWipFiber, parseElements)
 		}
 		parseRt.mountChildren(parseWipFiber, parseElements)
+		if parseWasAllocated {
+			slicePool.clear(parseFlatElements)
+		}
 		return
 	}
 
@@ -658,6 +684,9 @@ func (parseRt *Runtime) reconcileChildren(parseWipFiber *Fiber, parseElements []
 		reportMissingKeys(parseWipFiber, parseElements)
 		reportDuplicateKeys(parseWipFiber, parseElements)
 		parseRt.reconcileKeyedChildren(parseWipFiber, parseElements)
+		if parseWasAllocated {
+			slicePool.clear(parseFlatElements)
+		}
 		return
 	}
 
@@ -796,6 +825,9 @@ func (parseRt *Runtime) reconcileChildren(parseWipFiber *Fiber, parseElements []
 		parseRt.deletions = append(parseRt.deletions, parseOldFiber2)
 		parseOldFiber2 = parseOldFiber2.sibling
 	}
+	if parseWasAllocated {
+		slicePool.clear(parseFlatElements)
+	}
 }
 
 // setFiberSlotGap records how many absent children preceded one fiber.
@@ -914,7 +946,7 @@ func (parseRt *Runtime) performUnitOfWork(parseFiber *Fiber) *Fiber {
 		if parseTag, parseIsHost := parseFiber.typeOf.(string); parseIsHost &&
 			parseTag != "ROOT" && parseTag != "FRAGMENT" && parseTag != "TEXT_ELEMENT" &&
 			len(getFiberChildren(parseFiber)) == 0 &&
-			(!IsDOMNodeNull(parseFiber.dom) || parseRt.shouldDeferHostDomToCommit(parseFiber)) {
+			(!IsDOMNodeNull(parseFiber.dom) || parseFiber.serializedUnbound || parseRt.shouldDeferHostDomToCommit(parseFiber)) {
 			if runtimeHotPathProfilingEnabled {
 				parseFiber.resetRenderAndDiffDurationNs()
 			}
@@ -943,15 +975,6 @@ func (parseRt *Runtime) performUnitOfWork(parseFiber *Fiber) *Fiber {
 	if runtimeHotPathProfilingEnabled {
 		parseFiber.resetRenderAndDiffDurationNs()
 	}
-	parseFinalize := func(parseNext *Fiber) *Fiber {
-		if !runtimeHotPathProfilingEnabled {
-			return parseNext
-		}
-		parseDiffDurationNs := max(commitTimingSinceNs(parseStart)-parseFiber.getRenderDurationNs(), 0)
-		parseFiber.setDiffDurationNs(parseDiffDurationNs)
-		parseRt.profiling.totalDiffDurationNs += parseDiffDurationNs
-		return parseNext
-	}
 
 	// Clear dirty flags on fiber and alternates.
 	//
@@ -971,7 +994,7 @@ func (parseRt *Runtime) performUnitOfWork(parseFiber *Fiber) *Fiber {
 			parseFiber.hooks.owner = parseFiber
 		}
 		parseRt.cloneChildFibers(parseFiber)
-		return parseFinalize(parseRt.getNextUnitOfWork(parseFiber))
+		return parseRt.finalizeUnitOfWorkTiming(parseFiber, parseStart, parseRt.getNextUnitOfWork(parseFiber))
 	}
 
 	if parseFiber.contextValues == nil && parseFiber.parent != nil {
@@ -993,7 +1016,7 @@ func (parseRt *Runtime) performUnitOfWork(parseFiber *Fiber) *Fiber {
 			// Host component (HTML element)
 			if parseTyped == "FRAGMENT" {
 				parseFiber.childHydration = parseFiber.hydration
-			} else if IsDOMNodeNull(parseFiber.dom) {
+			} else if IsDOMNodeNull(parseFiber.dom) && !parseFiber.serializedUnbound {
 				if parseHydratedDOM, parseOk2 := parseRt.claimHydrationNode(parseFiber); parseOk2 {
 					parseFiber.dom = parseHydratedDOM
 					parseFiber.hydrated = true
@@ -1101,7 +1124,7 @@ func (parseRt *Runtime) performUnitOfWork(parseFiber *Fiber) *Fiber {
 			parseFiber.childHydration = parseFiber.hydration
 			parseElement, parseHandledPanic, parseNextFromBoundary := parseRt.renderFunctionComponent(parseFiber)
 			if parseHandledPanic {
-				return parseFinalize(parseNextFromBoundary)
+				return parseRt.finalizeUnitOfWorkTiming(parseFiber, parseStart, parseNextFromBoundary)
 			}
 			if parseElement != nil {
 				parseChildren3 := [1]any{parseElement}
@@ -1113,7 +1136,18 @@ func (parseRt *Runtime) performUnitOfWork(parseFiber *Fiber) *Fiber {
 		}
 	}
 
-	return parseFinalize(parseRt.getNextUnitOfWork(parseFiber))
+	return parseRt.finalizeUnitOfWorkTiming(parseFiber, parseStart, parseRt.getNextUnitOfWork(parseFiber))
+}
+
+// finalizeUnitOfWorkTiming records diff timing for one processed fiber when hot-path profiling is enabled.
+func (parseRt *Runtime) finalizeUnitOfWorkTiming(parseFiber *Fiber, parseStart time.Time, parseNext *Fiber) *Fiber {
+	if !runtimeHotPathProfilingEnabled {
+		return parseNext
+	}
+	parseDiffDurationNs := max(commitTimingSinceNs(parseStart)-parseFiber.getRenderDurationNs(), 0)
+	parseFiber.setDiffDurationNs(parseDiffDurationNs)
+	parseRt.profiling.totalDiffDurationNs += parseDiffDurationNs
+	return parseNext
 }
 
 // getNextUnitOfWork determines the next fiber to process

@@ -2,7 +2,7 @@ module github.com/monstercameron/GoWebComponents/v8/test/playwrightgo
 
 go 1.27.0
 
-toolchain go1.27.1
+toolchain go1.27.5
 
 require (
 	github.com/monstercameron/GoGRPCBridge v0.0.0-00010101000000-000000000000

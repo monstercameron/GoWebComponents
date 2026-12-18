@@ -196,17 +196,28 @@ func runReindex(parseStop chan struct{}) {
 			reindexWorkload.fail(parseErr)
 			return
 		}
-		parseSeen := 0
+		seen := 0
+		var scanErr error
 		for parseRows.Next() {
-			var parseID int
-			var parseLabel string
-			if parseErr := parseRows.Scan(&parseID, &parseLabel); parseErr != nil {
+			var id int
+			var label string
+			if err := parseRows.Scan(&id, &label); err != nil {
+				scanErr = err
 				break
 			}
-			parseSeen++
+			seen++
 		}
-		parseRows.Close()
-		reindexWorkload.tick(parseSeen)
+		rowsErr := parseRows.Err()
+		_ = parseRows.Close()
+		if scanErr != nil {
+			reindexWorkload.fail(scanErr)
+			return
+		}
+		if rowsErr != nil {
+			reindexWorkload.fail(rowsErr)
+			return
+		}
+		reindexWorkload.tick(seen)
 		yieldToLoop()
 	}
 }

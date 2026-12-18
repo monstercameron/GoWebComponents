@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/monstercameron/GoWebComponents/v8/internal/runtime"
+	asynctest "github.com/monstercameron/GoWebComponents/v8/testkit/async"
 )
 
 // TestMountConcurrentReservationNeverOverlaps pins the TOCTOU fix: when many
@@ -19,40 +20,39 @@ import (
 // serialization is exactly the property under test: retries are sequential, not
 // overlapping.
 func TestMountConcurrentReservationNeverOverlaps(t *testing.T) {
+	asynctest.NoGoroutineLeaks(t)
 	writeActivateAgentMode(t)
 
-	var parseActive atomic.Int32
-	var parseMaxActive atomic.Int32
+	var active atomic.Int32
+	var maxActive atomic.Int32
 	RegisterMountComponent("RaceWidget", func(map[string]any) *runtime.Element {
-		parseN := parseActive.Add(1)
+		n := active.Add(1)
 		for {
-			parseM := parseMaxActive.Load()
-			if parseN <= parseM || parseMaxActive.CompareAndSwap(parseM, parseN) {
+			m := maxActive.Load()
+			if n <= m || maxActive.CompareAndSwap(m, n) {
 				break
 			}
 		}
 		time.Sleep(time.Millisecond) // widen the window so an overlap would be observed
-		parseActive.Add(-1)
+		active.Add(-1)
 		return nil
 	})
 	writeMountReleaseReservation("race-1")
 
-	parsePayload := json.RawMessage(`{"id":"race-1","component":"RaceWidget","selector":"#x"}`)
-	var parseWG sync.WaitGroup
-	parseStart := make(chan struct{})
-	for parseI := 0; parseI < 8; parseI++ {
-		parseWG.Add(1)
-		go func() {
-			defer parseWG.Done()
-			<-parseStart
-			_, _ = writeHandleMount(parsePayload)
-		}()
+	payload := json.RawMessage(`{"id":"race-1","component":"RaceWidget","selector":"#x"}`)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range 8 {
+		wg.Go(func() {
+			<-start
+			_, _ = writeHandleMount(payload)
+		})
 	}
-	close(parseStart)
-	parseWG.Wait()
+	close(start)
+	wg.Wait()
 
-	if parseGot := parseMaxActive.Load(); parseGot > 1 {
-		t.Fatalf("factory ran for %d callers simultaneously; the mount reservation must serialize to 1", parseGot)
+	if got := maxActive.Load(); got > 1 {
+		t.Fatalf("factory ran for %d callers simultaneously; the mount reservation must serialize to 1", got)
 	}
 	writeMountReleaseReservation("race-1")
 }

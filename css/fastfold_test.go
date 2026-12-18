@@ -1,6 +1,10 @@
 package css
 
-import "testing"
+import (
+	"hash/fnv"
+	"strconv"
+	"testing"
+)
 
 // The fast fold path must be indistinguishable from the slow one. These tests are
 // written against observable behaviour (the class New returns, and the CSS that
@@ -93,7 +97,7 @@ func TestFastFoldRepeatIsStableAndEmitsOnce(parseT *testing.T) {
 		parseT.Fatalf("first fold returned a class without emitting its CSS: %q", parseBlockAfterFirst)
 	}
 
-	for i := 0; i < 25; i++ {
+	for i := range 25 {
 		if parseRepeat := string(New(parseRules()...)); parseRepeat != parseFirst {
 			parseT.Fatalf("repeat fold %d returned %q, want %q", i, parseRepeat, parseFirst)
 		}
@@ -142,4 +146,175 @@ func indexOf(parseHaystack, parseNeedle string) int {
 		}
 	}
 	return -1
+}
+
+// TestMultiDeclConstructorsPrecomputeDeclHashAndFoldIdentically verifies that
+// every multi-declaration constructor and Keyframes precomputes a non-zero
+// declHash matching hashDecls/hashSingleDecl and produces identical fold keys
+// and emitted CSS output compared to the unhashed fallback path.
+func TestMultiDeclConstructorsPrecomputeDeclHashAndFoldIdentically(t *testing.T) {
+	cases := []struct {
+		name  string
+		build func() Rule
+	}{
+		{"PaddingX", func() Rule { return PaddingX(Px(8)) }},
+		{"PaddingY", func() Rule { return PaddingY(Px(12)) }},
+		{"MarginX", func() Rule { return MarginX(Px(4)) }},
+		{"MarginY", func() Rule { return MarginY(Px(6)) }},
+		{"InsetX", func() Rule { return InsetX(Zero) }},
+		{"InsetY", func() Rule { return InsetY(Px(2)) }},
+		{"BorderX", func() Rule { return BorderX(Px(1), Slate200) }},
+		{"BorderY", func() Rule { return BorderY(Px(2), Black) }},
+		{"RoundedTop", func() Rule { return RoundedTop(Px(4)) }},
+		{"RoundedBottom", func() Rule { return RoundedBottom(Px(6)) }},
+		{"RoundedLeft", func() Rule { return RoundedLeft(Px(8)) }},
+		{"RoundedRight", func() Rule { return RoundedRight(Px(10)) }},
+		{"BgClip.Text", func() Rule { return BgClip.Text }},
+		{"MaskImage", func() Rule {
+			return MaskImage(LinearGradientTo(ToBottom, Stop(Black), Stop(Transparent)))
+		}},
+		{"MaskSize", func() Rule { return MaskSize(BgCover) }},
+		{"MaskRepeat.Repeat", func() Rule { return MaskRepeat.Repeat }},
+		{"MaskRepeat.NoRepeat", func() Rule { return MaskRepeat.NoRepeat }},
+		{"MaskRepeat.RepeatX", func() Rule { return MaskRepeat.RepeatX }},
+		{"MaskRepeat.RepeatY", func() Rule { return MaskRepeat.RepeatY }},
+		{"TextOverflowEllipsis", func() Rule { return TextOverflowEllipsis() }},
+		{"TransitionLonghands", func() Rule { return TransitionLonghands(PropColors, Ms(120), Ease) }},
+		{"Keyframes", func() Rule {
+			return Keyframes("spin",
+				At("from", Raw("transform", "rotate(0deg)")),
+				At("to", Raw("transform", "rotate(360deg)")),
+			)
+		}},
+		{"Animation", func() Rule { return Animation(Ms(200), Linear) }},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r1 := tc.build()
+			r2 := tc.build()
+			if r1.declHash == 0 {
+				t.Fatalf("%s: expected non-zero declHash", tc.name)
+			}
+			if r1.hasSingle && len(r1.decls) == 0 {
+				wantHash := hashSingleDecl(r1.single.property, r1.single.value)
+				if r1.declHash != wantHash {
+					t.Fatalf("%s: declHash = %d, want hashSingleDecl = %d", tc.name, r1.declHash, wantHash)
+				}
+				if gotSliceHash := hashDecls([]declaration{r1.single}); gotSliceHash != r1.declHash {
+					t.Fatalf("%s: hashDecls(single) = %d, want %d", tc.name, gotSliceHash, r1.declHash)
+				}
+			} else {
+				wantHash := hashDecls(r1.decls)
+				if r1.declHash != wantHash {
+					t.Fatalf("%s: declHash = %d, want hashDecls = %d", tc.name, r1.declHash, wantHash)
+				}
+			}
+
+			if k1, k2 := computeFoldKey([]Rule{r1}), computeFoldKey([]Rule{r2}); k1 != k2 {
+				t.Fatalf("%s: fold keys differed across identical constructions: %+v vs %+v", tc.name, k1, k2)
+			}
+
+			h1 := Hover(r1)
+			h2 := Hover(r2)
+			if h1[0].declHash != r1.declHash {
+				t.Fatalf("%s: variant stripped declHash: got %d, want %d", tc.name, h1[0].declHash, r1.declHash)
+			}
+			if hk1, hk2 := computeFoldKey(h1), computeFoldKey(h2); hk1 != hk2 {
+				t.Fatalf("%s: variant fold keys differed: %+v vs %+v", tc.name, hk1, hk2)
+			}
+
+			imp := MarkImportant(r1)
+			if imp.declHash == 0 {
+				t.Fatalf("%s: MarkImportant produced zero declHash", tc.name)
+			}
+
+			// Verify identical class and CSS output against a copy forced onto the slow path.
+			rSlow := r1
+			rSlow.declHash = 0
+
+			resetFastFoldTest()
+			fastClass := New(r1)
+			fastCSS := getFastFoldStyleBlock()
+
+			resetFastFoldTest()
+			slowClass := New(rSlow)
+			slowCSS := getFastFoldStyleBlock()
+
+			if fastClass == "" {
+				t.Fatalf("%s: New returned empty class", tc.name)
+			}
+			if fastClass != slowClass {
+				t.Fatalf("%s: class mismatch fast=%q slow=%q", tc.name, fastClass, slowClass)
+			}
+			if fastCSS != slowCSS {
+				t.Fatalf("%s: CSS mismatch\nfast: %q\nslow: %q", tc.name, fastCSS, slowCSS)
+			}
+		})
+	}
+}
+
+// TestShortHashAndFingerprintMatchStdlibFNV64a verifies that the zero-alloc
+// inline FNV-1a functions in registry.go produce bit-for-bit identical results
+// to hash/fnv.New64a().
+func TestShortHashAndFingerprintMatchStdlibFNV64a(t *testing.T) {
+	inputs := []string{
+		"",
+		"a",
+		"color:red;",
+		"padding-left:8px;padding-right:8px;",
+		"content:'★—🚀';",
+		"\x00abc\x00def",
+		".c-abc{display:flex;gap:8px;}@media (min-width:768px){.c-abc:hover{background-color:#0f172a;}}",
+	}
+	for _, s := range inputs {
+		h := fnv.New64a()
+		_, _ = h.Write([]byte(s))
+		wantSum := h.Sum64()
+		wantShort := strconv.FormatUint(wantSum, 36)
+
+		if gotSum := cssContentFingerprint(s); gotSum != wantSum {
+			t.Fatalf("cssContentFingerprint(%q) = %#x, want %#x", s, gotSum, wantSum)
+		}
+		if gotShort := shortHash(s); gotShort != wantShort {
+			t.Fatalf("shortHash(%q) = %q, want %q", s, gotShort, wantShort)
+		}
+	}
+
+	allocs := testing.AllocsPerRun(100, func() {
+		_ = cssContentFingerprint("padding-left:8px;padding-right:8px;")
+	})
+	if allocs != 0 {
+		t.Fatalf("cssContentFingerprint allocated %.1f times, want 0", allocs)
+	}
+}
+
+// TestApplyVariantSelectorAndAtRulesComposition pins selector substitution
+// when inner selectorTemplate is empty vs non-empty and verifies atRules slices
+// are not aliased across sibling variant wrappings.
+func TestApplyVariantSelectorAndAtRulesComposition(t *testing.T) {
+	base := PaddingX(Px(8))
+	hovered := Hover(base)
+	if len(hovered) != 1 || hovered[0].scope.selectorTemplate != "&:hover" {
+		t.Fatalf("Hover selectorTemplate = %+v, want &:hover", hovered)
+	}
+
+	nested := Descendant(El("h3"), hovered...)
+	if len(nested) != 1 || nested[0].scope.selectorTemplate != "& h3:hover" {
+		t.Fatalf("nested selectorTemplate = %+v, want & h3:hover", nested)
+	}
+
+	innerMedia := Media(MinW(640), hovered...)
+	outerA := Media(Dark, innerMedia...)
+	outerB := Media(ReducedMotion, innerMedia...)
+
+	if len(innerMedia[0].scope.atRules) != 1 {
+		t.Fatalf("innerMedia atRules mutated: %v", innerMedia[0].scope.atRules)
+	}
+	if len(outerA[0].scope.atRules) != 2 || outerA[0].scope.atRules[1] != "@media "+string(Dark) {
+		t.Fatalf("outerA atRules = %v", outerA[0].scope.atRules)
+	}
+	if len(outerB[0].scope.atRules) != 2 || outerB[0].scope.atRules[1] != "@media "+string(ReducedMotion) {
+		t.Fatalf("outerB atRules = %v", outerB[0].scope.atRules)
+	}
 }

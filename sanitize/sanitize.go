@@ -208,7 +208,7 @@ func (parsePolicy Policy) writeAttr(parseBuf *strings.Builder, parseAttr html.At
 		// srcset is a comma-separated candidate list; every candidate URL must
 		// pass the same scheme check, otherwise the whole attribute is dropped.
 		parseValue = stripControlChars(parseAttr.Val)
-		for _, parseCandidate := range strings.Split(parseValue, ",") {
+		for parseCandidate := range strings.SplitSeq(parseValue, ",") {
 			parseFields := strings.Fields(parseCandidate)
 			if len(parseFields) > 0 && !parsePolicy.isSafeURL(parseFields[0]) {
 				return

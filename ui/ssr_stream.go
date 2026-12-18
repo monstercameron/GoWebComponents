@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/monstercameron/GoWebComponents/v8/internal/runtime"
@@ -40,6 +41,11 @@ func firstSSRStreamOptions(parseOptions []SSRStreamOptions) SSRStreamOptions {
 }
 
 func renderToStreamObserved(ctx context.Context, writer io.Writer, root Node, observability SSRObservabilityOptions, options SSRStreamOptions) error {
+	if strings.TrimSpace(observability.CorrelationID) == "" && ctx != nil {
+		if correlationID := resolveStreamCorrelationID(ctx); correlationID != "" {
+			observability.CorrelationID = correlationID
+		}
+	}
 	if !hasSSRObservers(observability) {
 		return runtime.RenderToStream(ctx, writer, root, options)
 	}

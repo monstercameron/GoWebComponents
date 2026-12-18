@@ -165,10 +165,10 @@ var uncodedErrorDirs = append(append([]string{}, guardedPackageDirs...), "../../
 // internal control-flow errors are what remain.
 var uncodedErrorAllowlist = map[string]int{
 	"fetch":    36,
-	"interop":  158,
+	"interop":  155,
 	"router":   21,
 	"runtime":  38,
-	"serverfn": 5,
+	"serverfn": 4,
 	"state":    0,
 	"ui":       4,
 }

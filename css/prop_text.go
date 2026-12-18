@@ -223,11 +223,11 @@ var OverflowWrap = overflowWrapProp{
 // declarations are emitted together — the property on its own is a silent no-op, and
 // that is the most common reason "text-overflow: ellipsis doesn't work".
 func TextOverflowEllipsis() Rule {
-	return Rule{decls: []declaration{
-		{"overflow", "hidden"},
-		{"text-overflow", "ellipsis"},
-		{"white-space", "nowrap"},
-	}}
+	return buildDeclsRule(
+		declaration{"overflow", "hidden"},
+		declaration{"text-overflow", "ellipsis"},
+		declaration{"white-space", "nowrap"},
+	)
 }
 
 // --- decoration -----------------------------------------------------------------

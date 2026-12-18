@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -141,13 +142,7 @@ func (parseClient Client) Require(parseFeatures ...Feature) error {
 	}
 	for _, parseFeature := range parseFeatures {
 		if parseFeature == NativeMenus || parseFeature == WindowEvents {
-			hasMenus := false
-			for _, parseAvailable := range parseCaps.Features {
-				if parseAvailable == parseFeature {
-					hasMenus = true
-					break
-				}
-			}
+			hasMenus := slices.Contains(parseCaps.Features, parseFeature)
 			if !hasMenus {
 				return getError(string(parseFeature), interop.CodeUnavailable, errors.New("desktop feature is disabled or unavailable"))
 			}

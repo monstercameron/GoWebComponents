@@ -2,7 +2,7 @@ module github.com/monstercameron/GoWebComponents/v8/telemetry/otel
 
 go 1.27.0
 
-toolchain go1.27.1
+toolchain go1.27.5
 
 require (
 	github.com/monstercameron/GoWebComponents/v8 v8.0.0

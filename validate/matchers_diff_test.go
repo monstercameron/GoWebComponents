@@ -65,16 +65,16 @@ func buildMatcherCorpus() []string {
 		"\r", "\f", "\v", "\x00", "-", "_", "é", "٣", "１", "́", "\u200f", "　", " ", "\U0001F600",
 		"\xff", "\xc3", "\xed\xa0\x80", "�", "x.y", "a@b.c",
 	}
-	for parseI := 0; parseI < 20000; parseI++ {
+	for range 20000 {
 		parseLen := int(parseNext() % 12)
 		var parseB strings.Builder
-		for parseJ := 0; parseJ < parseLen; parseJ++ {
+		for range parseLen {
 			parseB.WriteString(parseAtoms[parseNext()%uint64(len(parseAtoms))])
 		}
 		parseCorpus = append(parseCorpus, parseB.String())
 	}
 	// Raw random bytes, including invalid UTF-8.
-	for parseI := 0; parseI < 5000; parseI++ {
+	for range 5000 {
 		parseLen := int(parseNext() % 10)
 		parseBytes := make([]byte, parseLen)
 		for parseJ := range parseBytes {

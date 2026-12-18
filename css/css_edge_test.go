@@ -62,7 +62,7 @@ func TestIdentityCacheSingleEmit(t *testing.T) {
 	css.Reset()
 	rules := func() []css.Rule { return css.Rules(css.Display.Flex, css.Gap(css.Px(8))) }
 	first := css.New(rules()...)
-	for i := 0; i < 100; i++ {
+	for range 100 {
 		if css.New(rules()...) != first {
 			t.Fatal("cache returned a different class")
 		}

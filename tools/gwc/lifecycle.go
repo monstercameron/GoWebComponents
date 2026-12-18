@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -382,10 +381,9 @@ func parseLifecycleModulePath(parseRootPath string) string {
 	if parseErr != nil {
 		return ""
 	}
-	parseScanner := bufio.NewScanner(strings.NewReader(string(parseContent)))
-	for parseScanner.Scan() {
-		parseLine := strings.TrimSpace(parseScanner.Text())
-		if after, ok := strings.CutPrefix(parseLine, "module "); ok {
+	for line := range strings.Lines(string(parseContent)) {
+		trimmedLine := strings.TrimSpace(line)
+		if after, ok := strings.CutPrefix(trimmedLine, "module "); ok {
 			return strings.TrimSpace(after)
 		}
 	}
@@ -677,17 +675,15 @@ func buildLifecycleMigrateFindings(buildRootPath string) ([]lifecycleMigrateFind
 	}
 
 	for _, buildFile := range buildFiles {
-		buildScanner := bufio.NewScanner(strings.NewReader(buildFile.Content))
-		buildLineNumber := 0
-		for buildScanner.Scan() {
-			buildLineNumber++
-			buildLine := buildScanner.Text()
+		lineNumber := 0
+		for line := range strings.Lines(buildFile.Content) {
+			lineNumber++
 			for _, buildSignal := range lifecycleMigrateRouteSignals {
 				buildLegacyCall := buildSignal.legacySelector + "("
-				if strings.Contains(buildLine, buildLegacyCall) {
+				if strings.Contains(line, buildLegacyCall) {
 					buildFindings = append(buildFindings, lifecycleMigrateFinding{
 						Path:           buildFile.RelPath,
-						Line:           buildLineNumber,
+						Line:           lineNumber,
 						LegacyCall:     buildLegacyCall,
 						Replacement:    buildSignal.replacementSelector + "(",
 						Recommendation: buildSignal.recommendation,
